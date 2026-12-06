@@ -18,6 +18,7 @@ html{scroll-padding-top:100px}.modeswitch{display:flex;gap:6px;background:var(--
 /* LEGACY marketplace refresh */
 :root{--navy:#071b46;--blue:#123f79;--teal:#b98227;--mint:#fff5e4;--ink:#102454;--muted:#65738d;--line:#e4e8ef;--bg:#f8fafc}
 .brand{color:#071b46;letter-spacing:2px}.brand span{color:#b98227}
+.brand-logo{display:block;width:72px;height:64px;object-fit:contain}
 .topbar{height:70px}.navlinks{font-size:13px;color:#15264d}
 .hero{padding:32px 0 30px;background:linear-gradient(90deg,#071b46ee,#071b46aa),linear-gradient(120deg,#102f49,#1d5978);background-image:linear-gradient(90deg,#071b46ee 0%,#071b46aa 60%,#071b46aa 100%),url('https://images.unsplash.com/photo-1519509416074-4633c1c8f6c9?auto=format&fit=crop&w=1800&q=80);background-size:cover;background-position:center}
 .hero h1{font-size:38px;letter-spacing:-.5px}.hero p{font-size:15px}
@@ -56,7 +57,7 @@ html{scroll-padding-top:100px}.modeswitch{display:flex;gap:6px;background:var(--
 </head>
 <body>
 <header class="topbar"><div class="wrap nav">
-<a class="brand" href="#" onclick="goHome()">LEGACY</a>
+<a class="brand" href="#" onclick="goHome()" aria-label="LEGACY home"><img class="brand-logo" src="legacy-logo.png" alt="Thankyounext handshake logo"></a>
 <div class="modeswitch" id="modebar"></div>
 <div class="navlinks"><a href="#how" onclick="return go('home','how')">How it works</a><a href="#" onclick="showSaved()">Saved <span id="savedCount">0</span></a></div>
 <div style="display:flex;gap:8px;align-items:center" id="navAuth"></div>
