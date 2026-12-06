@@ -1,0 +1,8 @@
+# Cursor app files
+cursor/
+
+# Misc
+.DS_Store
+node_modules/
+.env
+*.log
