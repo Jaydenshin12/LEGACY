@@ -1,0 +1,168 @@
+-- thankyounext MVP database. Run once in Supabase Dashboard > SQL Editor.
+create extension if not exists pgcrypto;
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  full_name text not null default '',
+  role text not null default 'Buyer' check (role in ('Buyer','Seller','Both')),
+  created_at timestamptz not null default now()
+);
+
+create or replace function public.create_profile_for_new_user()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.profiles (id, full_name, role)
+  values (
+    new.id,
+    coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), split_part(new.email, '@', 1)),
+    case when new.raw_user_meta_data->>'requested_role' in ('Buyer','Seller','Both') then new.raw_user_meta_data->>'requested_role' else 'Buyer' end
+  ) on conflict (id) do nothing;
+  return new;
+end;
+$$;
+drop trigger if exists on_auth_user_created_profile on auth.users;
+create trigger on_auth_user_created_profile after insert on auth.users
+for each row execute procedure public.create_profile_for_new_user();
+
+create table if not exists public.marketplace_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+alter table public.marketplace_admins enable row level security;
+
+create or replace function public.is_marketplace_admin()
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.marketplace_admins where user_id = (select auth.uid()));
+$$;
+revoke all on function public.is_marketplace_admin() from public;
+grant execute on function public.is_marketplace_admin() to authenticated;
+
+create table if not exists public.business_listings (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  anonymous_title text not null,
+  industry text not null,
+  state text not null,
+  area text not null,
+  asking_price numeric(14,2) not null check (asking_price > 0),
+  annual_revenue numeric(14,2) not null check (annual_revenue > 0),
+  annual_profit numeric(14,2) not null,
+  employees integer check (employees is null or employees >= 0),
+  years_operating numeric(5,1) not null default 0 check (years_operating >= 0),
+  description text not null default '',
+  publication_status text not null default 'pending' check (publication_status in ('pending','approved','rejected','withdrawn')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists business_listings_status_created_idx on public.business_listings (publication_status, created_at desc);
+create index if not exists business_listings_owner_idx on public.business_listings (owner_id, created_at desc);
+
+-- Sensitive business identity is kept in a separate table with stricter access.
+create table if not exists public.business_listing_private (
+  listing_id uuid primary key references public.business_listings(id) on delete cascade,
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  business_name text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.listing_files (
+  id uuid primary key default gen_random_uuid(),
+  listing_id uuid not null references public.business_listings(id) on delete cascade,
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  file_kind text not null check (file_kind in ('photo','business_document')),
+  document_kind text check (document_kind is null or document_kind in ('biz_reg','biz_fin','biz_other')),
+  storage_path text not null unique,
+  original_name text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists listing_files_listing_idx on public.listing_files (listing_id, file_kind);
+
+create table if not exists public.buyer_inquiries (
+  id uuid primary key default gen_random_uuid(),
+  listing_id uuid references public.business_listings(id) on delete set null,
+  sender_id uuid not null references auth.users(id) on delete cascade,
+  message text not null check (char_length(trim(message)) between 1 and 5000),
+  created_at timestamptz not null default now()
+);
+create index if not exists buyer_inquiries_sender_idx on public.buyer_inquiries (sender_id, created_at desc);
+
+alter table public.profiles enable row level security;
+alter table public.business_listings enable row level security;
+alter table public.business_listing_private enable row level security;
+alter table public.listing_files enable row level security;
+alter table public.buyer_inquiries enable row level security;
+
+drop policy if exists "profile read own" on public.profiles;
+create policy "profile read own" on public.profiles for select to authenticated using (id = (select auth.uid()));
+drop policy if exists "profile update own name" on public.profiles;
+create policy "profile update own name" on public.profiles for update to authenticated using (id = (select auth.uid())) with check (id = (select auth.uid()));
+revoke all on public.profiles from anon, authenticated;
+grant select on public.profiles to authenticated;
+grant update (full_name) on public.profiles to authenticated;
+
+drop policy if exists "approved listings are public" on public.business_listings;
+create policy "approved listings are public" on public.business_listings for select to anon, authenticated using (publication_status = 'approved');
+drop policy if exists "owners and admins read listings" on public.business_listings;
+create policy "owners and admins read listings" on public.business_listings for select to authenticated using (owner_id = (select auth.uid()) or public.is_marketplace_admin());
+drop policy if exists "users create pending listings" on public.business_listings;
+create policy "users create pending listings" on public.business_listings for insert to authenticated with check (owner_id = (select auth.uid()) and publication_status = 'pending');
+drop policy if exists "owners remove pending listings" on public.business_listings;
+create policy "owners remove pending listings" on public.business_listings for delete to authenticated using (owner_id = (select auth.uid()) and publication_status in ('pending','rejected'));
+drop policy if exists "admins update listing status" on public.business_listings;
+create policy "admins update listing status" on public.business_listings for update to authenticated using (public.is_marketplace_admin()) with check (public.is_marketplace_admin());
+grant select on public.business_listings to anon, authenticated;
+grant insert, delete on public.business_listings to authenticated;
+grant update (publication_status, updated_at) on public.business_listings to authenticated;
+
+drop policy if exists "private listing owner and admin" on public.business_listing_private;
+create policy "private listing owner and admin" on public.business_listing_private for select to authenticated using (owner_id = (select auth.uid()) or public.is_marketplace_admin());
+drop policy if exists "owner adds private listing details" on public.business_listing_private;
+create policy "owner adds private listing details" on public.business_listing_private for insert to authenticated with check (owner_id = (select auth.uid()) and exists (select 1 from public.business_listings l where l.id = listing_id and l.owner_id = (select auth.uid())));
+grant select, insert on public.business_listing_private to authenticated;
+
+drop policy if exists "listing files owner admin or approved photos" on public.listing_files;
+create policy "listing files owner admin or approved photos" on public.listing_files for select to anon, authenticated using (
+  (file_kind = 'photo' and exists (select 1 from public.business_listings l where l.id = listing_id and l.publication_status = 'approved'))
+  or (auth.uid() is not null and (owner_id = (select auth.uid()) or public.is_marketplace_admin()))
+);
+drop policy if exists "owner adds own listing files" on public.listing_files;
+create policy "owner adds own listing files" on public.listing_files for insert to authenticated with check (owner_id = (select auth.uid()) and exists (select 1 from public.business_listings l where l.id = listing_id and l.owner_id = (select auth.uid())));
+grant select, insert on public.listing_files to anon, authenticated;
+
+drop policy if exists "buyer reads own inquiries" on public.buyer_inquiries;
+drop policy if exists "participants and admins read inquiries" on public.buyer_inquiries;
+create policy "participants and admins read inquiries" on public.buyer_inquiries for select to authenticated using (
+  sender_id = (select auth.uid()) or public.is_marketplace_admin()
+  or exists (select 1 from public.business_listings l where l.id = listing_id and l.owner_id = (select auth.uid()))
+);
+drop policy if exists "signed in buyers submit inquiries" on public.buyer_inquiries;
+create policy "signed in buyers submit inquiries" on public.buyer_inquiries for insert to authenticated with check (
+  sender_id = (select auth.uid()) and (listing_id is null or exists (select 1 from public.business_listings l where l.id = listing_id and l.publication_status = 'approved'))
+);
+grant select, insert on public.buyer_inquiries to authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('seller-submissions','seller-submissions',false,5242880,array['image/jpeg','image/png','image/webp','application/pdf'])
+on conflict (id) do update set public = false, file_size_limit = 5242880,
+  allowed_mime_types = array['image/jpeg','image/png','image/webp','application/pdf'];
+
+drop policy if exists "owners upload seller submission files" on storage.objects;
+create policy "owners upload seller submission files" on storage.objects for insert to authenticated with check (
+  bucket_id = 'seller-submissions' and (storage.foldername(name))[1] = (select auth.uid())::text
+);
+drop policy if exists "owners admins and approved photos read seller files" on storage.objects;
+create policy "owners admins and approved photos read seller files" on storage.objects for select to anon, authenticated using (
+  bucket_id = 'seller-submissions' and exists (
+    select 1 from public.listing_files f join public.business_listings l on l.id = f.listing_id
+    where f.storage_path = name and (
+      (f.file_kind = 'photo' and l.publication_status = 'approved')
+      or (auth.uid() is not null and (f.owner_id = (select auth.uid()) or public.is_marketplace_admin()))
+    )
+  )
+);
+drop policy if exists "owners remove own seller files" on storage.objects;
+create policy "owners remove own seller files" on storage.objects for delete to authenticated using (
+  bucket_id = 'seller-submissions' and (storage.foldername(name))[1] = (select auth.uid())::text
+);
+
+

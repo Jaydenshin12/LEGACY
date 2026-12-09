@@ -1,0 +1,247 @@
+/* Supabase browser integration for the static thankyounext MVP. */
+(() => {
+  const config = window.THANKYOUNEXT_SUPABASE || {};
+  const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(config.url || "") &&
+    typeof config.publishableKey === "string" && config.publishableKey.length > 20 && !config.publishableKey.includes("YOUR_");
+  if (!configured || !window.supabase?.createClient) {
+    console.info("Supabase is not configured yet. The site remains in demo mode.");
+    return;
+  }
+
+  const db = window.supabase.createClient(config.url, config.publishableKey);
+  window.thankyounextDb = db;
+  let admin = false;
+  const escapeHtml = value => String(value ?? "").replace(/[&<>\"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const showError = (error, fallback) => {
+    console.error(fallback, error);
+    toast(error?.message || fallback);
+  };
+  const safeName = name => String(name || "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100);
+
+  function setSignedInUser(sessionUser, profile, isAdmin) {
+    admin = !!isAdmin;
+    user = sessionUser ? {
+      id: sessionUser.id,
+      name: profile?.full_name || sessionUser.user_metadata?.full_name || sessionUser.email?.split("@")[0] || "Member",
+      email: sessionUser.email || "",
+      role: admin ? "Admin" : (profile?.role || "Buyer")
+    } : null;
+    renderNav();
+    if (typeof renderMode === "function") renderMode();
+  }
+
+  async function loadIdentity(sessionUser) {
+    if (!sessionUser) { setSignedInUser(null); return; }
+    const [{ data: profile }, { data: isAdmin }] = await Promise.all([
+      db.from("profiles").select("full_name,role").eq("id", sessionUser.id).maybeSingle(),
+      db.rpc("is_marketplace_admin")
+    ]);
+    setSignedInUser(sessionUser, profile, isAdmin === true);
+  }
+
+  async function loadDatabaseListings() {
+    if (!user) {
+      const { data, error } = await db.from("business_listings").select("*").eq("publication_status", "approved").order("created_at", { ascending: false });
+      if (error) throw error;
+      return data || [];
+    }
+    const query = admin
+      ? db.from("business_listings").select("*").in("publication_status", ["approved","pending"])
+      : db.from("business_listings").select("*").or(`publication_status.eq.approved,owner_id.eq.${user.id}`);
+    const { data, error } = await query.order("created_at", { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function refreshListings() {
+    const rows = await loadDatabaseListings();
+    const ids = rows.map(row => row.id);
+    let privateRows = [], files = [];
+    if (user && ids.length) {
+      const [{ data: p, error: pe }, { data: f, error: fe }] = await Promise.all([
+        db.from("business_listing_private").select("listing_id,business_name").in("listing_id", ids),
+        db.from("listing_files").select("listing_id,file_kind,document_kind,storage_path,original_name").in("listing_id", ids)
+      ]);
+      if (pe) throw pe;
+      if (fe) throw fe;
+      privateRows = p || []; files = f || [];
+    } else if (ids.length) {
+      const { data, error } = await db.from("listing_files").select("listing_id,file_kind,storage_path,original_name").in("listing_id", ids).eq("file_kind", "photo");
+      if (error) throw error;
+      files = data || [];
+    }
+    const privateById = new Map(privateRows.map(row => [row.listing_id, row]));
+    const fileGroups = new Map();
+    files.forEach(file => { const group = fileGroups.get(file.listing_id) || []; group.push(file); fileGroups.set(file.listing_id, group); });
+    const photoFiles = files.filter(file => file.file_kind === "photo");
+    const photoUrls = new Map();
+    if (photoFiles.length) {
+      const { data, error } = await db.storage.from("seller-submissions").createSignedUrls(photoFiles.map(file => file.storage_path), 3600);
+      if (error) console.warn("Could not create listing photo links", error);
+      (data || []).forEach((item, i) => { if (item.signedUrl) photoUrls.set(photoFiles[i].storage_path, item.signedUrl); });
+    }
+    const mapped = rows.map((row, i) => {
+      const p = privateById.get(row.id), photos = (fileGroups.get(row.id) || []).filter(file => file.file_kind === "photo").map(file => ({ name:file.original_name, url:photoUrls.get(file.storage_path) })).filter(file => file.url);
+      return {
+        id: -(i + 1), dbId: row.id, name: p?.business_name || row.anonymous_title,
+        anon: `${row.industry} business`, industry: row.industry, location: row.state, area: row.area,
+        price: Number(row.asking_price), revenue: Number(row.annual_revenue), profit: Number(row.annual_profit),
+        employees: row.employees ?? "N/A", age: Number(row.years_operating), tag: row.publication_status === "approved" ? "New listing" : "Pending review",
+        date: new Date(row.created_at).getTime(), desc: row.description || "Business details available upon inquiry.",
+        summary: row.description || "Business succession opportunity.", reason:"Confidential succession opportunity.", assets:"Details available upon inquiry.",
+        highlights:["Seller-submitted listing"], image:"", businessPhotos:photos, publicationStatus:row.publication_status,
+        mine:row.owner_id === user?.id, ownerEmail:row.owner_id === user?.id ? user.email : "", dv:"pending", listingFiles:fileGroups.get(row.id) || []
+      };
+    });
+    businesses.splice(0, businesses.length, ...mapped);
+    refreshAll();
+    if (typeof renderMode === "function") renderMode();
+  }
+
+  const _renderNav = renderNav;
+  renderNav = function () {
+    _renderNav();
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small" onclick="adminEditQueue()">Review listings</button>');
+  };
+
+  const _coverFor = coverFor;
+  coverFor = function (business) { return business?.businessPhotos?.[0]?.url || _coverFor(business); };
+  const _details = details;
+  details = function (id) {
+    _details(id);
+    const business = businesses.find(item => String(item.id) === String(id));
+    if (business?.dbId) document.querySelector("#modalContent .disclaimer")?.remove();
+  };
+
+  authModal = function (mode, next) {
+    window._next = next || null;
+    const signup = mode === "signup";
+    setModal(signup ? "Create your account" : "Welcome back", `
+      <div class="disclaimer">Your account is secured by Supabase. We will never ask you for a database secret.</div>
+      <div class="tabs"><button class="${signup ? "" : "on"}" onclick="authModal('login',window._next)">Log in</button><button class="${signup ? "on" : ""}" onclick="authModal('signup',window._next)">Sign up</button></div>
+      <form onsubmit="doAuth(event,${signup})"><div class="formgrid">
+        ${signup ? '<label class="full">Full name<input name="name" required maxlength="120"></label>' : ""}
+        <label class="full">Email<input name="email" type="email" required autocomplete="email"></label>
+        <label class="full">Password<input name="pw" type="password" required minlength="8" autocomplete="${signup ? "new-password" : "current-password"}"></label>
+        ${signup ? '<label class="full">I am a<select name="role"><option>Buyer</option><option>Seller</option><option>Both</option></select></label>' : ""}
+      </div><button class="btn primary" style="margin-top:16px;width:100%">${signup ? "Create account" : "Log in"}</button>
+      <p style="text-align:center;font-size:13px;color:var(--muted);margin:14px 0 0">${signup ? "Already registered?" : "New to thankyounext?"} <a href="#" style="color:var(--teal);font-weight:700" onclick="authModal('${signup ? "login" : "signup"}',window._next);return false">${signup ? "Log in" : "Create an account"}</a></p></form>`);
+  };
+
+  doAuth = async function (event, signup) {
+    event.preventDefault();
+    const form = new FormData(event.target), email = String(form.get("email")).trim(), password = String(form.get("pw"));
+    const result = signup
+      ? await db.auth.signUp({ email, password, options:{ data:{ full_name:String(form.get("name")).trim(), requested_role:String(form.get("role")) }, emailRedirectTo:location.origin } })
+      : await db.auth.signInWithPassword({ email, password });
+    if (result.error) return showError(result.error, "Could not sign in.");
+    if (signup && !result.data.session) {
+      setModal("Check your email", '<p>Use the confirmation link we emailed you, then come back here to log in.</p><button class="btn primary" style="width:100%" onclick="closeModal()">Done</button>');
+      return;
+    }
+    await loadIdentity(result.data.user);
+    const next = window._next; window._next = null; closeModal(); toast(signup ? "Account created." : "Welcome back.");
+    try { await refreshListings(); } catch (error) { showError(error, "Signed in, but listings could not be loaded."); }
+    if (next) next();
+  };
+
+  logout = async function () {
+    const { error } = await db.auth.signOut();
+    if (error) return showError(error, "Could not log out.");
+    setSignedInUser(null); closeModal(); refreshListings().catch(error => showError(error, "Could not refresh listings.")); toast("Logged out");
+  };
+
+  const _contactUs = contactUs;
+  contactUs = function (listingId) {
+    if (!user) return authModal("login", () => contactUs(listingId));
+    return _contactUs(listingId);
+  };
+  submitContact = async function (event) {
+    event.preventDefault();
+    if (!user) return authModal("login", () => contactUs(window._contactListingId));
+    const form = new FormData(event.target), listing = businesses.find(b => String(b.id) === String(window._contactListingId));
+    const message = [String(form.get("name") || "").trim() && `Name: ${String(form.get("name")).trim()}`, `Email: ${String(form.get("email") || "").trim()}`, String(form.get("message") || "").trim()].filter(Boolean).join("\n\n");
+    const { error } = await db.from("buyer_inquiries").insert({ listing_id:listing?.dbId || null, sender_id:user.id, message });
+    if (error) return showError(error, "Your inquiry could not be sent.");
+    setModal("Inquiry sent", '<div class="ok"><div class="tick">✓</div><h2>Thank you</h2><p style="color:var(--muted)">Your inquiry has been sent securely.</p></div><button class="btn primary" style="width:100%" onclick="closeModal()">Done</button>');
+  };
+
+  submitListing = async function (event) {
+    event.preventDefault();
+    if (!user) return authModal("signup", () => openModal("sell"));
+    const fields = event.target.elements, values = Object.fromEntries(new FormData(event.target).entries());
+    const photos = selectedBusinessPhotos(fields.business_photos);
+    if (photos.length < 2 || photos.length > 8) return toast("Upload 2–8 business photos.");
+    if (photos.some(file => !(/\.(jpe?g|png|webp)$/i.test(file.name)) || file.size > 5 * 1024 * 1024)) return toast("Use JPG, PNG or WebP photos up to 5 MB each.");
+    const docs = ["biz_reg","biz_fin","biz_other"].flatMap(kind => Array.from(fields[kind]?.files || []).map(file => ({kind,file})));
+    if (docs.some(({file}) => !(/\.(pdf|jpe?g|png)$/i.test(file.name)) || file.size > 5 * 1024 * 1024)) return toast("Business documents must be PDF, JPG or PNG up to 5 MB each.");
+    const area = values.area === "__other" ? String(values.areaOther || "").trim() : values.area;
+    const valuation = typeof valuate === "function" ? valuate(values) : {low:0,high:0,score:0};
+    const askingPrice = Number(values.price) || Math.round(((valuation.low + valuation.high) / 2) / 5000) * 5000;
+    if (!area || !values.state || !askingPrice || !Number(values.revenue) || Number(values.profit) > Number(values.revenue)) return toast("Check the location and financial details.");
+    const row = { owner_id:user.id, anonymous_title:`${values.industry} business in ${area}`, industry:values.industry, state:values.state, area, asking_price:askingPrice, annual_revenue:Number(values.revenue), annual_profit:Number(values.profit), employees:values.employees ? Number(values.employees) : null, years_operating:Number(values.years || 0), description:String(values.desc || "").trim(), publication_status:"pending" };
+    const { data: listing, error } = await db.from("business_listings").insert(row).select("id").single();
+    if (error) return showError(error, "Your listing could not be saved.");
+    const listingId = listing.id, uploads = [...photos.map(file => ({file,file_kind:"photo",document_kind:null})), ...docs.map(({kind,file}) => ({file,file_kind:"business_document",document_kind:kind}))];
+    const savedPaths = [];
+    try {
+      const { error: privateError } = await db.from("business_listing_private").insert({ listing_id:listingId, owner_id:user.id, business_name:String(values.bname).trim() });
+      if (privateError) throw privateError;
+      for (const item of uploads) {
+        const path = `${user.id}/${listingId}/${item.file_kind}/${crypto.randomUUID()}-${safeName(item.file.name)}`;
+        const { error: uploadError } = await db.storage.from("seller-submissions").upload(path, item.file, { upsert:false, contentType:item.file.type || undefined });
+        if (uploadError) throw uploadError;
+        savedPaths.push(path);
+        const { error: metadataError } = await db.from("listing_files").insert({ listing_id:listingId, owner_id:user.id, file_kind:item.file_kind, document_kind:item.document_kind, storage_path:path, original_name:item.file.name });
+        if (metadataError) throw metadataError;
+      }
+    } catch (error) {
+      await db.storage.from("seller-submissions").remove(savedPaths);
+      await db.from("business_listings").delete().eq("id", listingId);
+      return showError(error, "The listing was not fully saved. Please try again.");
+    }
+    try { await refreshListings(); } catch (error) { console.warn("Listing saved; refresh failed", error); }
+    const [label,color] = scoreLabel(valuation.score || 0);
+    setModal("Submitted for admin approval", `<div class="ok"><div class="tick">✓</div><h2>Your listing is under review</h2><p style="color:var(--muted)">The confidential business name and files are private. The listing will appear to buyers after an administrator approves it.</p></div><div class="sumbox"><div><span>Readiness score</span><b style="color:${color}">${valuation.score || 0}/100 · ${label}</b></div><div><span>Estimated value</span><b>${rm(valuation.low || 0)} – ${rm(valuation.high || 0)}</b></div><div><span>Asking price</span><b>${rm(askingPrice)}</b></div></div><button class="btn primary" style="width:100%" onclick="closeModal();openMyListings()">View my listings</button>`);
+  };
+
+  adminEditQueue = async function () {
+    if (!admin) return toast("Administrator access is required.");
+    const pending = businesses.filter(b => b.publicationStatus === "pending");
+    const cards = pending.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><p>Asking ${rm(b.price)} · Revenue ${rm(b.revenue)} · Profit ${rm(b.profit)}</p><div style="display:flex;gap:8px;flex-wrap:wrap">${(b.listingFiles || []).map(file => `<button class="btn small" onclick="openSupabaseListingFile('${escapeHtml(file.storage_path)}')">Review ${file.file_kind === "photo" ? "photo" : "document"}</button>`).join("")}</div><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" onclick="approveBusinessListing('${b.id}')">Approve listing</button><button class="btn" onclick="rejectBusinessListing('${b.id}')">Decline</button></div></div>`).join("");
+    setModal("Business approvals", cards || "<p>No listing submissions are waiting for review.</p>");
+  };
+
+  window.openSupabaseListingFile = async function (path) {
+    const { data, error } = await db.storage.from("seller-submissions").createSignedUrl(path, 300);
+    if (error) return showError(error, "That file could not be opened.");
+    window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+  };
+  approveBusinessListing = async function (id) {
+    if (!admin) return toast("Administrator access is required.");
+    const listing = businesses.find(b => String(b.id) === String(id)); if (!listing) return;
+    const { error } = await db.from("business_listings").update({ publication_status:"approved", updated_at:new Date().toISOString() }).eq("id", listing.dbId);
+    if (error) return showError(error, "Could not approve listing.");
+    await refreshListings(); toast("Listing approved.");
+  };
+  rejectBusinessListing = async function (id) {
+    if (!admin) return toast("Administrator access is required.");
+    const listing = businesses.find(b => String(b.id) === String(id)); if (!listing) return;
+    const { error } = await db.from("business_listings").update({ publication_status:"rejected", updated_at:new Date().toISOString() }).eq("id", listing.dbId);
+    if (error) return showError(error, "Could not decline listing.");
+    await refreshListings(); toast("Listing declined.");
+  };
+
+  db.auth.onAuthStateChange((_event, session) => {
+    setTimeout(async () => {
+      try { await loadIdentity(session?.user || null); await refreshListings(); }
+      catch (error) { showError(error, "Could not connect to the marketplace database."); }
+    }, 0);
+  });
+  db.auth.getSession().then(async ({data,error}) => {
+    if (error) throw error;
+    await loadIdentity(data.session?.user || null);
+    await refreshListings();
+  }).catch(error => showError(error, "Could not connect to the marketplace database."));
+})();
+
