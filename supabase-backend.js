@@ -30,6 +30,40 @@
     if (typeof renderMode === "function") renderMode();
   }
 
+  const BUYER_PUBLIC_FIELDS = "buyer_number,headline,min_budget,max_budget,experience,funding,timeline,industries,locations,about,is_public,created_at";
+  const BUYER_AUTH_FIELDS = `owner_id,${BUYER_PUBLIC_FIELDS}`;
+  function mapBuyerProfile(row, fullName = "") {
+    return {
+      id:Number(row.buyer_number), ownerId:row.owner_id || null, name:fullName,
+      head:row.headline, min:Number(row.min_budget), max:Number(row.max_budget),
+      exp:row.experience, fund:row.funding, time:row.timeline,
+      inds:row.industries || [], locs:row.locations || [], about:row.about || "",
+      visible:!!row.is_public, createdAt:row.created_at
+    };
+  }
+
+  async function refreshBuyerProfiles() {
+    const fields = user ? BUYER_AUTH_FIELDS : BUYER_PUBLIC_FIELDS;
+    let query = db.from("buyer_profiles").select(fields).eq("is_public", true).order("created_at", { ascending: false });
+    const { data:publicRows, error:publicError } = await query;
+    if (publicError) throw publicError;
+    let ownRow = null, ownName = "";
+    if (user) {
+      const [{ data:own, error:ownError }, { data:privateRow, error:privateError }] = await Promise.all([
+        db.from("buyer_profiles").select(BUYER_AUTH_FIELDS).eq("owner_id", user.id).maybeSingle(),
+        db.from("buyer_profile_private").select("full_name").eq("owner_id", user.id).maybeSingle()
+      ]);
+      if (ownError) throw ownError;
+      if (privateError) throw privateError;
+      ownRow = own; ownName = privateRow?.full_name || "";
+    }
+    const publicProfiles = (publicRows || []).filter(row => !user || row.owner_id !== user.id).map(row => mapBuyerProfile(row));
+    BUYERS.splice(0, BUYERS.length, ...publicProfiles);
+    myProfile = ownRow ? mapBuyerProfile(ownRow, ownName) : null;
+    if (typeof renderBuyers === "function") renderBuyers();
+    if (typeof renderMode === "function") renderMode();
+  }
+
   async function loadIdentity(sessionUser) {
     if (!sessionUser) { setSignedInUser(null); return; }
     const [{ data: profile }, { data: isAdmin }] = await Promise.all([
@@ -141,14 +175,16 @@
     }
     await loadIdentity(result.data.user);
     const next = window._next; window._next = null; closeModal(); toast(signup ? "Account created." : "Welcome back.");
-    try { await refreshListings(); } catch (error) { showError(error, "Signed in, but listings could not be loaded."); }
+    try { await refreshListings(); await refreshBuyerProfiles(); } catch (error) { showError(error, "Signed in, but your marketplace data could not be loaded."); }
     if (next) next();
   };
 
   logout = async function () {
     const { error } = await db.auth.signOut();
     if (error) return showError(error, "Could not log out.");
-    setSignedInUser(null); closeModal(); refreshListings().catch(error => showError(error, "Could not refresh listings.")); toast("Logged out");
+    setSignedInUser(null); closeModal();
+    Promise.all([refreshListings(),refreshBuyerProfiles()]).catch(error => showError(error, "Could not refresh marketplace data."));
+    toast("Logged out");
   };
 
   const _contactUs = contactUs;
@@ -232,16 +268,56 @@
     await refreshListings(); toast("Listing declined.");
   };
 
+  saveProfile = async function (event) {
+    event.preventDefault();
+    if (!user) return authModal("signup", () => go("buyers"));
+    const form = new FormData(event.target), industries = form.getAll("ind"), locations = form.getAll("loc");
+    const name = String(form.get("name") || "").trim();
+    const publicText = `${form.get("head") || ""} ${form.get("about") || ""}`;
+    const leak = /@|https?:\/\/|www\.|\+?\d[\d\s().-]{7,}\d/i.test(publicText);
+    const nameParts = name.split(/\s+/).map(part => part.replace(/[^a-z0-9]/gi, "").toLowerCase()).filter(part => part.length >= 3);
+    if (leak || nameParts.some(part => new RegExp(`\\b${part}\\b`, "i").test(publicText))) return toast("Please remove names, phone numbers, email addresses, or links from seller-visible text.");
+    if (!name) return toast("Enter your name.");
+    if (!industries.length) return toast("Pick at least one preferred industry.");
+    const min = Number(form.get("min")), max = Number(form.get("max"));
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max < min) return toast("Check the minimum and maximum budget.");
+    const row = {
+      owner_id:user.id, headline:String(form.get("head") || "").trim(), min_budget:min, max_budget:max,
+      experience:String(form.get("exp")), funding:String(form.get("fund")), timeline:String(form.get("time")),
+      industries, locations:locations.length ? locations : ["Anywhere in Malaysia"],
+      about:String(form.get("about") || "").trim(), is_public:form.get("vis") === "public", updated_at:new Date().toISOString()
+    };
+    const { error:profileError } = await db.from("buyer_profiles").upsert(row, { onConflict:"owner_id" });
+    if (profileError) return showError(profileError, "Your buyer profile could not be saved.");
+    const { error:privateError } = await db.from("buyer_profile_private").upsert({ owner_id:user.id, full_name:name, updated_at:new Date().toISOString() }, { onConflict:"owner_id" });
+    if (privateError) return showError(privateError, "Your buyer profile saved, but the private name did not. Please save again.");
+    try { await refreshBuyerProfiles(); }
+    catch (error) { return showError(error, "Profile saved, but the buyer directory could not be refreshed."); }
+    toast(myProfile.visible ? "Profile saved and public." : "Profile saved and private.");
+    setBTab(myProfile.visible ? "browse" : "mine");
+  };
+
+  toggleProfileVisibility = async function () {
+    if (!user) return authModal("login", () => go("buyers"));
+    if (!myProfile) return toast("Save your buyer profile first.");
+    const visible = !myProfile.visible;
+    const { error } = await db.from("buyer_profiles").update({ is_public:visible, updated_at:new Date().toISOString() }).eq("owner_id", user.id);
+    if (error) return showError(error, "Could not update your profile visibility.");
+    await refreshBuyerProfiles();
+    toast(visible ? "Your profile is now public." : "Your profile is now private.");
+    renderBuyers();
+  };
+
   db.auth.onAuthStateChange((_event, session) => {
     setTimeout(async () => {
-      try { await loadIdentity(session?.user || null); await refreshListings(); }
+      try { await loadIdentity(session?.user || null); await Promise.all([refreshListings(),refreshBuyerProfiles()]); }
       catch (error) { showError(error, "Could not connect to the marketplace database."); }
     }, 0);
   });
   db.auth.getSession().then(async ({data,error}) => {
     if (error) throw error;
     await loadIdentity(data.session?.user || null);
-    await refreshListings();
+    await Promise.all([refreshListings(),refreshBuyerProfiles()]);
   }).catch(error => showError(error, "Could not connect to the marketplace database."));
 })();
 
