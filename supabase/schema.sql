@@ -204,9 +204,8 @@ create policy "buyers update own profile" on public.buyer_profiles for update to
 using (owner_id = (select auth.uid())) with check (owner_id = (select auth.uid()));
 revoke all on public.buyer_profiles from anon, authenticated;
 grant select (buyer_number, headline, min_budget, max_budget, experience, funding, timeline, industries, locations, about, is_public, created_at) on public.buyer_profiles to anon;
-grant select (owner_id, buyer_number, headline, min_budget, max_budget, experience, funding, timeline, industries, locations, about, is_public, created_at) on public.buyer_profiles to authenticated;
-grant insert (owner_id, headline, min_budget, max_budget, experience, funding, timeline, industries, locations, about, is_public, updated_at) on public.buyer_profiles to authenticated;
-grant update (headline, min_budget, max_budget, experience, funding, timeline, industries, locations, about, is_public, updated_at) on public.buyer_profiles to authenticated;
+grant select, insert, update on public.buyer_profiles to authenticated;
+grant usage on sequence public.buyer_profiles_buyer_number_seq to authenticated;
 
 drop policy if exists "buyers read own private profile" on public.buyer_profile_private;
 create policy "buyers read own private profile" on public.buyer_profile_private for select to authenticated
