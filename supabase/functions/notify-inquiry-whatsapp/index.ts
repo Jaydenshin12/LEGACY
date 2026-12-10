@@ -15,7 +15,14 @@ Deno.serve(async (request: Request) => {
 
   const authorization = request.headers.get("Authorization");
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const supabaseKey = Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_PUBLISHABLE_KEY");
+  let publishableKeySet: Record<string, string> = {};
+  try {
+    publishableKeySet = JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") || "{}");
+  } catch {
+    publishableKeySet = {};
+  }
+  const supabaseKey = Deno.env.get("SUPABASE_ANON_KEY") ||
+    Deno.env.get("SUPABASE_PUBLISHABLE_KEY") || publishableKeySet.default;
   const accessToken = Deno.env.get("WHATSAPP_ACCESS_TOKEN");
   const phoneNumberId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
   const recipient = Deno.env.get("WHATSAPP_ADMIN_TO");
