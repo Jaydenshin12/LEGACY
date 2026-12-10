@@ -221,9 +221,12 @@
   const WHATSAPP_CONTACT_NUMBER = "60193268808";
   contactUs = function (listingId) {
     const listing = businesses.find(item => String(item.id) === String(listingId));
-    const listingName = listing?.name || "a business listing";
-    const listingReference = listing?.dbId || listing?.id || "not specified";
-    const message = `Hi thankyounext, I'm interested in ${listingName} (listing reference: ${listingReference}). Please share more details.`;
+    const details = listing ? [
+      `Business: ${listing.anon || listing.name || "Business listing"}`,
+      `Location: ${[listing.area, listing.location].filter(Boolean).join(", ") || "Not specified"}`,
+      Number.isFinite(Number(listing.price)) ? `Asking price: RM ${Number(listing.price).toLocaleString("en-MY")}` : null
+    ].filter(Boolean).join("\n") : "Business: General inquiry";
+    const message = `Hi thankyounext, I'm interested in this listing:\n${details}\nPlease share more details.`;
     const chatUrl = `https://wa.me/${WHATSAPP_CONTACT_NUMBER}?text=${encodeURIComponent(message)}`;
     window.open(chatUrl, "_blank", "noopener,noreferrer");
   };
