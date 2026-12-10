@@ -146,6 +146,7 @@
   renderNav = function () {
     _renderNav();
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small" onclick="adminEditQueue()">Review listings</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small" onclick="adminInquiries()">Review inquiries</button>');
   };
 
   const _coverFor = coverFor;
@@ -210,6 +211,37 @@
     const { error } = await db.from("buyer_inquiries").insert({ listing_id:listing?.dbId || null, sender_id:user.id, message });
     if (error) return showError(error, "Your inquiry could not be sent.");
     setModal("Inquiry sent", '<div class="ok"><div class="tick">✓</div><h2>Thank you</h2><p style="color:var(--muted)">Your inquiry has been sent securely.</p></div><button class="btn primary" style="width:100%" onclick="closeModal()">Done</button>');
+  };
+
+  adminInquiries = async function () {
+    if (!admin) return toast("Administrator access is required.");
+    const { data: rows, error } = await db.from("buyer_inquiries")
+      .select("id,listing_id,message,created_at")
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error) return showError(error, "Could not load inquiries.");
+
+    const listingIds = [...new Set((rows || []).map(row => row.listing_id).filter(Boolean))];
+    let listingNames = new Map();
+    if (listingIds.length) {
+      const { data: listings, error: listingError } = await db.from("business_listings")
+        .select("id,anonymous_title").in("id", listingIds);
+      if (listingError) return showError(listingError, "Could not load inquiry listings.");
+      listingNames = new Map((listings || []).map(listing => [listing.id, listing.anonymous_title]));
+    }
+
+    const cards = (rows || []).map(row => {
+      const title = row.listing_id ? (listingNames.get(row.listing_id) || "Business listing") : "General inquiry";
+      const date = new Date(row.created_at).toLocaleString();
+      return `<article style="border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+          <strong>${escapeHtml(title)}</strong><span style="color:var(--muted);font-size:13px">${escapeHtml(date)}</span>
+        </div>
+        <div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55">${escapeHtml(row.message)}</div>
+      </article>`;
+    }).join("");
+
+    setModal("Buyer inquiries", cards || '<p style="color:var(--muted)">There are no inquiries yet.</p>');
   };
 
   submitListing = async function (event) {
