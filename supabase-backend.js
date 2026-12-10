@@ -255,28 +255,32 @@
   };
 
   const WHATSAPP_CONTACT_NUMBER = "60193268808";
-  contactUs = function (listingId) {
+  contactUs = async function (listingId) {
+    if (!user) return authModal("login", () => contactUs(listingId));
+    if (!["Buyer","Both"].includes(user.role)) return toast("A buyer account is required to contact about this listing.");
     const listing = businesses.find(item => String(item.id) === String(listingId));
-    const details = listing ? [
+    if (!listing) return toast("This listing is no longer available.");
+    const details = [
       `Listing code: ${listing.listingCode || refId(listing)}`,
       `Business: ${listing.anon || listing.name || "Business listing"}`,
       `Location: ${[listing.area, listing.location].filter(Boolean).join(", ") || "Not specified"}`,
       Number.isFinite(Number(listing.price)) ? `Asking price: RM ${Number(listing.price).toLocaleString("en-MY")}` : null
-    ].filter(Boolean).join("\n") : "General inquiry";
+    ].filter(Boolean).join("\n");
     const message = `Hi thankyounext, I'm interested in this listing:\n${details}\nPlease share more details.`;
     const chatUrl = `https://wa.me/${WHATSAPP_CONTACT_NUMBER}?text=${encodeURIComponent(message)}`;
-    window.open(chatUrl, "_blank", "noopener,noreferrer");
 
-    if (user && listing?.dbId && ["Buyer","Both"].includes(user.role)) {
+    if (listing.dbId) {
       const contactedAt = new Date().toISOString();
-      db.from("buyer_listing_interests").upsert({
+      const {error} = await db.from("buyer_listing_interests").upsert({
         buyer_id:user.id, listing_id:listing.dbId, contacted_at:contactedAt
-      }, { onConflict:"buyer_id,listing_id" }).then(({error}) => {
-        if (error) return showError(error, "WhatsApp opened, but this listing could not be saved to My Interests.");
+      }, { onConflict:"buyer_id,listing_id" });
+      if (error) showError(error, "This listing could not be saved to My Interests.");
+      else {
         contactedListingIds.set(listing.dbId, contactedAt);
         listing.contactedAt = contactedAt;
-      }).catch(error => showError(error, "WhatsApp opened, but this listing could not be saved to My Interests."));
+      }
     }
+    window.location.assign(chatUrl);
   };
   submitContact = async function (event) {
     event.preventDefault();
