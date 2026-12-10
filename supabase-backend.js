@@ -207,9 +207,19 @@
     if (!user) return authModal("login", () => contactUs(window._contactListingId));
     const form = new FormData(event.target), listing = businesses.find(b => String(b.id) === String(window._contactListingId));
     const message = [String(form.get("name") || "").trim() && `Name: ${String(form.get("name")).trim()}`, `Email: ${String(form.get("email") || "").trim()}`, String(form.get("message") || "").trim()].filter(Boolean).join("\n\n");
-    const { error } = await db.from("buyer_inquiries").insert({ listing_id:listing?.dbId || null, sender_id:user.id, message });
+    const { data: savedInquiry, error } = await db.from("buyer_inquiries")
+      .insert({ listing_id:listing?.dbId || null, sender_id:user.id, message })
+      .select("id")
+      .single();
     if (error) return showError(error, "Your inquiry could not be sent.");
-    setModal("Inquiry sent", '<div class="ok"><div class="tick">✓</div><h2>Thank you</h2><p style="color:var(--muted)">Your inquiry has been sent securely.</p></div><button class="btn primary" style="width:100%" onclick="closeModal()">Done</button>');
+
+    const { error: notificationError } = await db.functions.invoke("notify-inquiry-whatsapp", {
+      body: { inquiryId:savedInquiry.id }
+    });
+    const notice = notificationError
+      ? '<p style="color:#9a5b00">Your inquiry was saved, but the WhatsApp alert could not be delivered. Please try again later.</p>'
+      : '<p style="color:var(--muted)">The team has been notified on WhatsApp.</p>';
+    setModal("Inquiry sent", `<div class="ok"><div class="tick">✓</div><h2>Thank you</h2>${notice}</div><button class="btn primary" style="width:100%" onclick="closeModal()">Done</button>`);
   };
 
   submitListing = async function (event) {
