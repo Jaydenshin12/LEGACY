@@ -168,7 +168,7 @@ const DESC=("Specialty Café|Pet Grooming Studio|E-commerce Homeware Brand|Learn
 const deals={};
 const isOpen=b=>deals[b.id]&&deals[b.id].status==='revealed';
 const pubName=b=>isOpen(b)?b.name:`${b.anon||DESC[b.id-1]} in ${b.area}`;
-const refId=b=>'LG-'+(1000+b.id);
+const refId=b=>b?.listingCode||'LG-'+(1000+b.id);
 function refreshAll(){renderFeatured();renderListings()}
 function revealDeal(id){deals[id].status='revealed';refreshAll();toast('Both parties agreed. Company details unlocked');details(id)}
 function ndaPanel(b){
@@ -213,7 +213,7 @@ function openModal(type){let back=document.getElementById('modalback');if(type==
 function closeModal(){document.getElementById('modalback').classList.remove('show')}
 function backdropClose(e){if(e.target.id==='modalback')closeModal()}
 function toast(msg){let t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2400)}
-const INDS=["Food & Beverage","Retail","Services","Technology","Manufacturing","Education","Healthcare & Medical","Construction","Real Estate","Transportation & Logistics","Agriculture","Hospitality & Tourism","Beauty & Wellness","Automotive","Wholesale & Distribution","Finance & Insurance","Professional Services","Media & Entertainment","E-commerce","Energy & Utilities"];
+const INDS=["Food & Beverage","Retail","Services","Technology","Manufacturing","Education","Healthcare & Medical","Construction","Real Estate","Transportation & Logistics","Agriculture","Hospitality & Tourism","Beauty & Wellness","Automotive","Wholesale & Distribution","Finance & Insurance","Professional Services","Media & Entertainment","E-commerce","Energy & Utilities"].sort((a,b)=>a.localeCompare(b));
 renderFeatured();renderListings();
 
 /* ===== Accounts (demo UI, in-memory only) ===== */
