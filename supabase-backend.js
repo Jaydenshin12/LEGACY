@@ -268,6 +268,8 @@
     event.preventDefault();
     if (!user) return authModal("signup", () => openModal("sell"));
     const fields = event.target.elements, values = Object.fromEntries(new FormData(event.target).entries());
+    if (values.industry === "__other") values.industry = String(values.industryOther || "").trim();
+    if (!values.industry) return toast("Enter an industry.");
     const photos = selectedBusinessPhotos(fields.business_photos);
     if (photos.length < 2 || photos.length > 8) return toast("Upload 2–8 business photos.");
     if (photos.some(file => !(/\.(jpe?g|png|webp)$/i.test(file.name)) || file.size > 5 * 1024 * 1024)) return toast("Use JPG, PNG or WebP photos up to 5 MB each.");
@@ -333,7 +335,7 @@
   saveProfile = async function (event) {
     event.preventDefault();
     if (!user) return authModal("signup", () => go("buyers"));
-    const form = new FormData(event.target), industries = form.getAll("ind"), locations = form.getAll("loc");
+    const form = new FormData(event.target), industries = [...new Set([...form.getAll("ind"), ...String(form.get("industryOther") || "").split(",").map(value => value.trim()).filter(Boolean)])], locations = form.getAll("loc");
     const name = String(form.get("name") || "").trim();
     const publicText = `${form.get("head") || ""} ${form.get("about") || ""}`;
     const leak = /@|https?:\/\/|www\.|\+?\d[\d\s().-]{7,}\d/i.test(publicText);
