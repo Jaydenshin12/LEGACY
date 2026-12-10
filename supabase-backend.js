@@ -142,6 +142,26 @@
     if (typeof renderMode === "function") renderMode();
   }
 
+  // Persist seller cancellation so withdrawn listings disappear from public Browse.
+  cancelSellerListing = async function (id) {
+    const listing = businesses.find(item => String(item.id) === String(id));
+    if (!user || !listing || !listing.mine || !listing.dbId) return toast("You can only cancel your own listing");
+    if (listing.publicationStatus === "withdrawn") return;
+    if (!confirm("Cancel this succession listing? It will no longer appear to buyers.")) return;
+
+    const { error } = await db.rpc("withdraw_own_listing", { p_listing_id: listing.dbId });
+    if (error) return showError(error, "Could not cancel this listing.");
+
+    try {
+      await refreshListings();
+    } catch (refreshError) {
+      showError(refreshError, "Listing cancelled. Refresh the page to update your view.");
+      return;
+    }
+    if (typeof myAccount === "function") myAccount();
+    toast("Listing cancelled and removed from Browse.");
+  };
+
   const _renderNav = renderNav;
   renderNav = function () {
     _renderNav();
