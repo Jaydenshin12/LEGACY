@@ -11,6 +11,7 @@
   const db = window.supabase.createClient(config.url, config.publishableKey);
   window.thankyounextDb = db;
   let admin = false;
+  let contactedListingIds = new Map();
   const escapeHtml = value => String(value ?? "").replace(/[&<>\"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const showError = (error, fallback) => {
     console.error(fallback, error);
@@ -127,7 +128,7 @@
     const mapped = rows.map((row, i) => {
       const p = privateById.get(row.id), photos = (fileGroups.get(row.id) || []).filter(file => file.file_kind === "photo").map(file => ({ name:file.original_name, url:photoUrls.get(file.storage_path) })).filter(file => file.url);
       return {
-        id: -(i + 1), dbId: row.id, name: p?.business_name || row.anonymous_title,
+        id: -(i + 1), dbId: row.id, listingCode:row.listing_code, contactedAt:contactedListingIds.get(row.id) || null, name: p?.business_name || row.anonymous_title,
         anon: `${row.industry} business`, industry: row.industry, location: row.state, area: row.area,
         price: Number(row.asking_price), revenue: Number(row.annual_revenue), profit: Number(row.annual_profit),
         employees: row.employees ?? "N/A", age: Number(row.years_operating), tag: row.publication_status === "approved" ? "New listing" : "Pending review",
@@ -140,6 +141,17 @@
     businesses.splice(0, businesses.length, ...mapped);
     refreshAll();
     if (typeof renderMode === "function") renderMode();
+  }
+
+  async function refreshBuyerListingInterests() {
+    contactedListingIds = new Map();
+    if (!user) return;
+    const { data, error } = await db.from("buyer_listing_interests")
+      .select("listing_id,contacted_at")
+      .order("contacted_at", { ascending:false });
+    if (error) throw error;
+    contactedListingIds = new Map((data || []).map(row => [row.listing_id, row.contacted_at]));
+    businesses.forEach(item => { item.contactedAt = item.dbId ? (contactedListingIds.get(item.dbId) || null) : null; });
   }
 
   // Persist seller cancellation so withdrawn listings disappear from public Browse.
@@ -160,6 +172,30 @@
     }
     if (typeof myAccount === "function") myAccount();
     toast("Listing cancelled and removed from Browse.");
+  };
+
+  openMyInterests = async function () {
+    if (!user) return authModal("login", () => openMyInterests());
+    try {
+      await refreshBuyerListingInterests();
+    } catch (error) {
+      return showError(error, "Could not load My Interests.");
+    }
+    const items = businesses
+      .filter(item => saved.has(item.id) || item.contactedAt)
+      .sort((a,b) => new Date(b.contactedAt || 0) - new Date(a.contactedAt || 0));
+    const cards = items.map(item => {
+      const states = [saved.has(item.id) ? "Saved" : "", item.contactedAt ? "Contacted on " + new Date(item.contactedAt).toLocaleDateString() : ""].filter(Boolean);
+      return `<article class="sumbox" style="display:block;margin-bottom:10px">
+        <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <b>${escapeHtml(item.anon || item.name || "Business listing")}</b>
+          <span style="color:var(--teal);font-size:12px;font-weight:700">${escapeHtml(states.join(" · "))}</span>
+        </div>
+        <div style="margin-top:7px;color:var(--muted);font-size:13px">${escapeHtml(refId(item))} · ${escapeHtml([item.area,item.location].filter(Boolean).join(", "))} · ${escapeHtml(rm(item.price))}</div>
+        <button class="btn small" style="margin-top:10px" onclick="closeModal();details(${item.id})">View listing</button>
+      </article>`;
+    }).join("");
+    setModal("My Interests", cards || '<p style="color:var(--muted)">Listings you save or contact will appear here.</p>');
   };
 
   const _renderNav = renderNav;
@@ -221,11 +257,26 @@
   const WHATSAPP_CONTACT_NUMBER = "60193268808";
   contactUs = function (listingId) {
     const listing = businesses.find(item => String(item.id) === String(listingId));
-    const listingName = listing?.name || "a business listing";
-    const listingReference = listing?.dbId || listing?.id || "not specified";
-    const message = `Hi thankyounext, I'm interested in ${listingName} (listing reference: ${listingReference}). Please share more details.`;
+    const details = listing ? [
+      `Listing code: ${listing.listingCode || refId(listing)}`,
+      `Business: ${listing.anon || listing.name || "Business listing"}`,
+      `Location: ${[listing.area, listing.location].filter(Boolean).join(", ") || "Not specified"}`,
+      Number.isFinite(Number(listing.price)) ? `Asking price: RM ${Number(listing.price).toLocaleString("en-MY")}` : null
+    ].filter(Boolean).join("\n") : "General inquiry";
+    const message = `Hi thankyounext, I'm interested in this listing:\n${details}\nPlease share more details.`;
     const chatUrl = `https://wa.me/${WHATSAPP_CONTACT_NUMBER}?text=${encodeURIComponent(message)}`;
     window.open(chatUrl, "_blank", "noopener,noreferrer");
+
+    if (user && listing?.dbId && ["Buyer","Both"].includes(user.role)) {
+      const contactedAt = new Date().toISOString();
+      db.from("buyer_listing_interests").upsert({
+        buyer_id:user.id, listing_id:listing.dbId, contacted_at:contactedAt
+      }, { onConflict:"buyer_id,listing_id" }).then(({error}) => {
+        if (error) return showError(error, "WhatsApp opened, but this listing could not be saved to My Interests.");
+        contactedListingIds.set(listing.dbId, contactedAt);
+        listing.contactedAt = contactedAt;
+      }).catch(error => showError(error, "WhatsApp opened, but this listing could not be saved to My Interests."));
+    }
   };
   submitContact = async function (event) {
     event.preventDefault();
@@ -378,14 +429,14 @@
 
   db.auth.onAuthStateChange((_event, session) => {
     setTimeout(async () => {
-      try { await loadIdentity(session?.user || null); await Promise.all([refreshListings(),refreshBuyerProfiles()]); }
+      try { await loadIdentity(session?.user || null); await Promise.all([refreshListings(),refreshBuyerProfiles(),refreshBuyerListingInterests()]); }
       catch (error) { showError(error, "Could not connect to the marketplace database."); }
     }, 0);
   });
   db.auth.getSession().then(async ({data,error}) => {
     if (error) throw error;
     await loadIdentity(data.session?.user || null);
-    await Promise.all([refreshListings(),refreshBuyerProfiles()]);
+    await Promise.all([refreshListings(),refreshBuyerProfiles(),refreshBuyerListingInterests()]);
   }).catch(error => showError(error, "Could not connect to the marketplace database."));
 })();
 
