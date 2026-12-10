@@ -6,7 +6,7 @@ The app saves each buyer inquiry to Supabase first, then calls the notify-inquir
 
 1. Create a Meta developer app and add the WhatsApp product.
 2. Start with Meta's test sender number. Add the admin's WhatsApp phone as an allowed test recipient and send Meta's test message to verify delivery.
-3. Create and get approval for a Utility message template named new_inquiry_admin in English (en_US). Use body text: New inquiry received: {{1}}. Please review the details in the thankyounext admin dashboard. When Meta asks for a sample variable, use generic sample text with no real customer information, such as: A buyer is interested in a business listing.
+3. Create and get approval for a Utility message template named new_inquiry_admin in English (en). Use body text: New inquiry received: {{1}}. Please review the details in the thankyounext admin dashboard. When Meta asks for a sample variable, use generic sample text with no real customer information, such as: A buyer is interested in a business listing.
 4. Copy the sender's Phone Number ID and create a long-lived access token with WhatsApp messaging permission. Do not commit or paste the token into chat.
 5. In Supabase Dashboard > Edge Functions > Secrets, set WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ADMIN_TO (recipient number with country code, digits only), WHATSAPP_TEMPLATE_NAME, and WHATSAPP_TEMPLATE_LANGUAGE.
 6. Deploy notify-inquiry-whatsapp to the existing Supabase project. The function uses Graph API v27.0 by default; WHATSAPP_GRAPH_API_VERSION can override it.
