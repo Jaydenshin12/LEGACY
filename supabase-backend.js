@@ -233,12 +233,12 @@
     const cards = (rows || []).map(row => {
       const title = row.listing_id ? (listingNames.get(row.listing_id) || "Business listing") : "General inquiry";
       const date = new Date(row.created_at).toLocaleString();
-      return \`<article style="border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:12px">
+      return `<article style="border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:12px">
         <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
-          <strong>\${escapeHtml(title)}</strong><span style="color:var(--muted);font-size:13px">\${escapeHtml(date)}</span>
+          <strong>${escapeHtml(title)}</strong><span style="color:var(--muted);font-size:13px">${escapeHtml(date)}</span>
         </div>
-        <div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55">\${escapeHtml(row.message)}</div>
-      </article>\`;
+        <div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55">${escapeHtml(row.message)}</div>
+      </article>`;
     }).join("");
 
     setModal("Buyer inquiries", cards || '<p style="color:var(--muted)">There are no inquiries yet.</p>');
