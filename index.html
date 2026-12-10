@@ -58,7 +58,7 @@ html{scroll-padding-top:100px}.modeswitch{display:flex;gap:6px;background:var(--
 <header class="topbar"><div class="wrap nav">
 <a class="brand" href="#" onclick="goHome()" aria-label="thankyounext home"><img class="brand-icon" src="ThankYouNext_Icon.png" alt=""><img class="brand-wordmark" src="ThankYouNext_Wordmark.png" alt="thankyounext"></a>
 <div class="modeswitch" id="modebar"></div>
-<div class="navlinks"><a href="#how" onclick="return go('home','how')">How it works</a><a href="#" onclick="showSaved()">Saved <span id="savedCount">0</span></a></div>
+<div class="navlinks"><a href="#how" onclick="return go('home','how')">How it works</a><a id="navSavedLink" href="#" onclick="showSaved();return false">Saved <span id="savedCount">0</span></a></div>
 <div style="display:flex;gap:8px;align-items:center" id="navAuth"></div>
 </div></header>
 <div id="homePage">
@@ -207,8 +207,12 @@ const rm=n=>'RM '+n.toLocaleString('en-MY');
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function setModal(t,h){document.getElementById('modalTitle').textContent=t;document.getElementById('modalContent').innerHTML=h;document.getElementById('modalback').classList.add('show')}
 function renderNav(){
+ const isBuyer=!!(user&&['Buyer','Both'].includes(user.role));
+ const isSeller=!!(user&&['Seller','Both'].includes(user.role));
+ const savedLink=document.getElementById('navSavedLink');
+ if(savedLink)savedLink.hidden=isBuyer;
  document.getElementById('navAuth').innerHTML=user
-  ?`<button class="btn small nb-sell" onclick="openModal('sell')">Find a successor</button><button class="btn small nb-buy" onclick="startBuyerProfile()">Build buyer profile</button><button class="btn small" onclick="myAccount()">Account</button><button class="btn small" onclick="logout()">Log out</button>`
+  ?`${isSeller?'<button class="btn small" onclick="openMyListings()">My listings</button>':''}${isBuyer?'<button class="btn small" onclick="openMyInterests()">My interests</button>':''}<button class="btn small nb-sell" onclick="openModal('sell')">Find a successor</button><button class="btn small nb-buy" onclick="startBuyerProfile()">Build buyer profile</button><button class="btn small" onclick="myAccount()">Account</button><button class="btn small" onclick="logout()">Log out</button>`
   :`<button class="btn small nb-sell" onclick="openModal('sell')">Find a successor</button><button class="btn small nb-buy" onclick="startBuyerProfile()">Build buyer profile</button><button class="btn small" onclick="authModal('login')">Log in</button><button class="btn small" onclick="authModal('signup')">Sign up</button>`;
 }
 function logout(){user=null;renderNav();closeModal();toast('Logged out')}
@@ -787,8 +791,9 @@ const _detailsEditBase=details;
 details=function(id){
  _detailsEditBase(id);
  const b=businesses.find(x=>x.id===id);if(!canEditBusiness(b))return;
- const status=b.pendingEdit?'<div class="lockbox" style="margin-top:12px"><b>⏳ Edit awaiting admin approval</b><p class="note">The public listing stays unchanged until the changes are approved.</p></div>':b.editStatus?`<div class="lockbox" style="margin-top:12px"><b>${esc(b.editStatus==='Approved'?'✓ Last edit approved':'Last edit not approved')}</b>${b.editNote?`<p class="note">${esc(b.editNote)}</p>`:''}</div>`:'';
- document.getElementById('modalContent').insertAdjacentHTML('beforeend',`${status}<button class="btn" style="width:100%;margin-top:10px" ${b.pendingEdit?'disabled':''} onclick="editBusiness(${b.id})">${b.pendingEdit?'Edit pending approval':'Edit business'}</button>`);
+ const status=b.pendingEdit?'<div class="lockbox" style="margin:0 0 10px"><b>⏳ Edit awaiting admin approval</b><p class="note">The public listing stays unchanged until the changes are approved.</p></div>':b.editStatus?`<div class="lockbox" style="margin:0 0 10px"><b>${esc(b.editStatus==='Approved'?'✓ Last edit approved':'Last edit not approved')}</b>${b.editNote?`<p class="note">${esc(b.editNote)}</p>`:''}</div>`:'';
+ const actions=`<div style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px">${status}<button class="btn primary" style="flex:1;min-width:150px" ${b.pendingEdit?'disabled':''} onclick="editBusiness(${b.id})">${b.pendingEdit?'Edit pending approval':'Edit listing'}</button>${b.publicationStatus==='withdrawn'?'<span class="badge">Cancelled</span>':`<button class="btn" style="flex:1;min-width:150px;background:#fff3f0;border-color:#e7b7ad;color:#973b2d" onclick="cancelSellerListing(${b.id})">Cancel listing</button>`}</div>`;
+ document.getElementById('modalContent').insertAdjacentHTML('afterbegin',actions);
 };
 function editBusiness(id){
  const b=businesses.find(x=>x.id===id);if(!canEditBusiness(b))return toast('Only the listing owner can request edits');
@@ -950,6 +955,9 @@ renderNav();refreshAll();renderMode();
  .topbar .modeswitch a{padding:9px 10px;font-size:14px}
  .topbar #navAuth .btn{min-height:44px;padding:9px 12px;font-size:13px}
 }
+#navSavedLink[hidden]{display:none!important}
+#navAuth .btn{white-space:nowrap}
+@media(max-width:1000px){#navAuth{flex-basis:100%;justify-content:flex-start;flex-wrap:wrap}}
 </style>
 <div id="businessPhotoViewer" onclick="if(event.target===this)closeBusinessPhotoViewer()"><button class="photo-close" aria-label="Close photo viewer" onclick="closeBusinessPhotoViewer()">×</button><button class="photo-prev" aria-label="Previous photo" onclick="browseBusinessPhoto(-1)">‹</button><img id="businessPhotoViewerImage" alt="Business photo"><button class="photo-next" aria-label="Next photo" onclick="browseBusinessPhoto(1)">›</button><div id="businessPhotoViewerCount" class="photo-count"></div></div>
 <script>
@@ -1037,9 +1045,16 @@ renderNav();refreshAll();renderMode();
 
 <script>
 function openMyListings(){
- if(!user)return authModal('signup',openMyListings);
+ if(!user)return authModal('login',openMyListings);
  const mine=businesses.filter(b=>canEditBusiness(b));
- setModal('My succession listings',mine.length?mine.map(b=>`<div class="sumbox"><div><b>${esc(pubName(b))}</b><span>${b.publicationStatus==='approved'?'Published':b.publicationStatus==='rejected'?'Declined':'Awaiting admin approval'}</span></div><div><span>${esc(b.area)}, ${esc(b.location)} · ${rm(b.price)}</span><button class="btn small" onclick="details(${b.id})">View details</button></div></div>`).join(''):'<p>You have not submitted a succession listing yet.</p>');
+ const status=b=>b.publicationStatus==='approved'?'Published':b.publicationStatus==='rejected'?'Declined':b.publicationStatus==='withdrawn'?'Cancelled':'Awaiting admin approval';
+ setModal('My listings',mine.length?mine.map(b=>`<div class="sumbox"><div><b>${esc(pubName(b))}</b><span>${status(b)}</span></div><div><span>${esc(b.area)}, ${esc(b.location)} · ${rm(b.price)}</span><button class="btn small" onclick="details(${b.id})">View details</button></div></div>`).join(''):'<p>You have not submitted a succession listing yet.</p>');
+}
+function openMyInterests(){
+ if(curPage!=='home')go('home');
+ savedMode=true;renderListings();
+ document.getElementById('businesses').scrollIntoView({behavior:'smooth'});
+ toast(saved.size?'Showing your saved business interests':'You have not saved any business interests yet.');
 }
 const _myAccountListings=myAccount;
 myAccount=function(){
