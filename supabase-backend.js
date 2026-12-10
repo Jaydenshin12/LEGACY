@@ -338,32 +338,64 @@
     const valuation = typeof valuate === "function" ? valuate(values) : {low:0,high:0,score:0};
     const askingPrice = Number(values.price) || Math.round(((valuation.low + valuation.high) / 2) / 5000) * 5000;
     if (!area || !values.state || !askingPrice || !Number(values.revenue) || Number(values.profit) > Number(values.revenue)) return toast("Check the location and financial details.");
+
     const row = { owner_id:user.id, anonymous_title:`${values.industry} business in ${area}`, industry:values.industry, state:values.state, area, asking_price:askingPrice, annual_revenue:Number(values.revenue), annual_profit:Number(values.profit), employees:values.employees ? Number(values.employees) : null, years_operating:Number(values.years || 0), description:String(values.desc || "").trim(), publication_status:"pending" };
-    const { data: listing, error } = await db.from("business_listings").insert(row).select("id").single();
-    if (error) return showError(error, "Your listing could not be saved.");
-    const listingId = listing.id, uploads = [...photos.map(file => ({file,file_kind:"photo",document_kind:null})), ...docs.map(({kind,file}) => ({file,file_kind:"business_document",document_kind:kind}))];
+    const submitButton = event.submitter || event.target.querySelector('button[type="submit"],button:not([type])');
+    const submitLabel = submitButton?.textContent || "Submit listing";
+    const setProgress = label => { if (submitButton) { submitButton.disabled = !!label; submitButton.textContent = label || submitLabel; } };
+    let listingId = null;
     const savedPaths = [];
+    const uploads = [...photos.map(file => ({file,file_kind:"photo",document_kind:null})), ...docs.map(({kind,file}) => ({file,file_kind:"business_document",document_kind:kind}))];
+
     try {
-      const { error: privateError } = await db.from("business_listing_private").insert({ listing_id:listingId, owner_id:user.id, business_name:String(values.bname).trim() });
-      if (privateError) throw privateError;
-      for (const item of uploads) {
-        const path = `${user.id}/${listingId}/${item.file_kind}/${crypto.randomUUID()}-${safeName(item.file.name)}`;
-        const { error: uploadError } = await db.storage.from("seller-submissions").upload(path, item.file, { upsert:false, contentType:item.file.type || undefined });
-        if (uploadError) throw uploadError;
-        savedPaths.push(path);
-        const { error: metadataError } = await db.from("listing_files").insert({ listing_id:listingId, owner_id:user.id, file_kind:item.file_kind, document_kind:item.document_kind, storage_path:path, original_name:item.file.name });
-        if (metadataError) throw metadataError;
-      }
+      setProgress("Creating listing…");
+      const { data: listing, error: listingError } = await db.from("business_listings").insert(row).select("id").single();
+      if (listingError) throw listingError;
+      listingId = listing.id;
+
+      let uploadedCount = 0, cursor = 0;
+      const metadata = [];
+      const workers = Array.from({length:Math.min(3,uploads.length)}, async () => {
+        while (cursor < uploads.length) {
+          const item = uploads[cursor++];
+          const storagePath = `${user.id}/${listingId}/${item.file_kind}/${crypto.randomUUID()}-${safeName(item.file.name)}`;
+          const { error } = await db.storage.from("seller-submissions").upload(storagePath, item.file, { upsert:false, contentType:item.file.type || undefined });
+          if (error) throw error;
+          savedPaths.push(storagePath);
+          metadata.push({ listing_id:listingId, owner_id:user.id, file_kind:item.file_kind, document_kind:item.document_kind, storage_path:storagePath, original_name:item.file.name });
+          uploadedCount++;
+          setProgress(`Uploading files (${uploadedCount}/${uploads.length})…`);
+        }
+      });
+      const outcomes = await Promise.allSettled([
+        db.from("business_listing_private").insert({ listing_id:listingId, owner_id:user.id, business_name:String(values.bname).trim() }),
+        ...workers
+      ]);
+      const privateResult = outcomes[0];
+      if (privateResult.status === "rejected") throw privateResult.reason;
+      if (privateResult.value.error) throw privateResult.value.error;
+      const failedUpload = outcomes.slice(1).find(outcome => outcome.status === "rejected");
+      if (failedUpload) throw failedUpload.reason;
+
+      setProgress("Finishing your listing…");
+      const { error: metadataError } = await db.from("listing_files").insert(metadata);
+      if (metadataError) throw metadataError;
     } catch (error) {
-      await db.storage.from("seller-submissions").remove(savedPaths);
-      await db.from("business_listings").delete().eq("id", listingId);
+      await Promise.allSettled([
+        savedPaths.length ? db.storage.from("seller-submissions").remove(savedPaths) : Promise.resolve(),
+        listingId ? db.from("business_listings").delete().eq("id", listingId) : Promise.resolve()
+      ]);
+      setProgress("");
       return showError(error, "The listing was not fully saved. Please try again.");
     }
-    try { await refreshListings(); } catch (error) { console.warn("Listing saved; refresh failed", error); }
-    const [label,color] = scoreLabel(valuation.score || 0);
-    setModal("Submitted for admin approval", `<div class="ok"><div class="tick">✓</div><h2>Your listing is under review</h2><p style="color:var(--muted)">The confidential business name and files are private. The listing will appear to buyers after an administrator approves it.</p></div><div class="sumbox"><div><span>Readiness score</span><b style="color:${color}">${valuation.score || 0}/100 · ${label}</b></div><div><span>Estimated value</span><b>${rm(valuation.low || 0)} – ${rm(valuation.high || 0)}</b></div><div><span>Asking price</span><b>${rm(askingPrice)}</b></div></div><button class="btn primary" style="width:100%" onclick="closeModal();openMyListings()">View my listings</button>`);
-  };
 
+    setProgress("");
+    window._listingRefreshPromise = refreshListings().catch(error => {
+      console.warn("Listing saved; refresh failed", error);
+    });
+    const [label,color] = scoreLabel(valuation.score || 0);
+    setModal("Submitted for admin approval", `<div class="ok"><div class="tick">✓</div><h2>Your listing is under review</h2><p style="color:var(--muted)">The confidential business name and files are private. The listing will appear to buyers after an administrator approves it.</p></div><div class="sumbox"><div><span>Readiness score</span><b style="color:${color}">${valuation.score || 0}/100 · ${label}</b></div><div><span>Estimated value</span><b>${rm(valuation.low || 0)} – ${rm(valuation.high || 0)}</b></div><div><span>Asking price</span><b>${rm(askingPrice)}</b></div></div><button class="btn primary" style="width:100%" onclick="closeModal();Promise.resolve(window._listingRefreshPromise).then(()=>openMyListings())">View my listings</button>`);
+  };
   adminEditQueue = async function () {
     if (!admin) return toast("Administrator access is required.");
     const pending = businesses.filter(b => b.publicationStatus === "pending");
