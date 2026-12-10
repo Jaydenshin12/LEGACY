@@ -923,6 +923,19 @@ renderNav();refreshAll();renderMode();
 .topbar .brand{display:flex;align-items:center;gap:9px}
 .topbar .brand-icon{width:46px;height:46px;object-fit:contain;flex:none}
 .topbar .brand-wordmark{display:block;width:170px;height:auto;object-fit:contain;flex:none}
+
+/* Give the expanded admin navigation room without clipping buttons. */
+.topbar{height:auto;min-height:70px;padding:6px 0}
+.topbar .wrap{max-width:none;padding-left:12px;padding-right:12px}
+.topbar .nav{justify-content:flex-start;gap:10px;flex-wrap:wrap}
+.topbar .brand-wordmark{width:150px}
+.topbar .modeswitch{flex:none}
+.topbar .modeswitch a{padding-left:10px;padding-right:10px;font-size:13px}
+.topbar .navlinks{gap:12px;white-space:nowrap}
+.topbar #navAuth{gap:4px!important;flex:1 1 600px;min-width:0;justify-content:flex-end}
+.topbar #navAuth .btn{padding:6px 8px;font-size:12px}
+@media(max-width:1000px){.topbar .nav{gap:8px}.topbar #navAuth{flex-basis:100%;justify-content:flex-start}}
+@media(max-width:560px){.topbar .wrap{padding-left:16px;padding-right:16px}.topbar .brand-wordmark{width:140px}}
 </style>
 <div id="businessPhotoViewer" onclick="if(event.target===this)closeBusinessPhotoViewer()"><button class="photo-close" aria-label="Close photo viewer" onclick="closeBusinessPhotoViewer()">×</button><button class="photo-prev" aria-label="Previous photo" onclick="browseBusinessPhoto(-1)">‹</button><img id="businessPhotoViewerImage" alt="Business photo"><button class="photo-next" aria-label="Next photo" onclick="browseBusinessPhoto(1)">›</button><div id="businessPhotoViewerCount" class="photo-count"></div></div>
 <script>
