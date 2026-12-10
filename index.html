@@ -575,6 +575,7 @@ function openMatches(){
 const _renderNav=renderNav;
 renderNav=function(){
  _renderNav();
+ if(user&&user.role==='Admin')return;
  const n=newMatchCount();
  document.getElementById('navAuth').insertAdjacentHTML('afterbegin',`<button class="btn small" onclick="openMatches()">🤝 Matches${n?` <span style="background:#d94c63;color:#fff;border-radius:99px;padding:1px 7px;font-size:11px;margin-left:3px">${n}</span>`:''}</button>`);
 };
