@@ -15,6 +15,10 @@ html{scroll-padding-top:100px}.modeswitch{display:flex;gap:6px;background:var(--
 .valbox{border:1.5px solid var(--line);border-radius:14px;padding:16px;background:var(--bg)}.valbar{height:10px;border-radius:99px;background:var(--line);overflow:hidden;margin:8px 0 14px}.valbar i{display:block;height:100%;border-radius:99px}.valrange{font-size:24px;font-weight:850;color:var(--navy);line-height:1.2}.valbox ul{margin:8px 0 0;padding-left:18px;font-size:13.5px;color:var(--ink)}.valbox .fine{font-size:12px;color:var(--muted);margin:10px 0 0}.valwarn{color:#b45309;font-weight:700;font-size:13px;margin-top:6px}#navAuth .admin-review{order:1}
 #navAuth .admin-account{order:2;margin-left:auto}
 #navAuth .admin-logout{order:3}
+.detail-photo-arrow{position:absolute;top:50%;transform:translateY(-50%);z-index:2;width:44px;height:44px;display:grid;place-items:center;border:1px solid #fff9;border-radius:50%;background:#102f49d9;color:#fff;font-size:30px;line-height:1;cursor:pointer;box-shadow:0 2px 10px #0003}
+.detail-photo-arrow:hover{background:#102f49}
+.detail-photo-prev{left:14px}
+.detail-photo-next{right:14px}
 </style>
 
 <style>
@@ -889,11 +893,23 @@ function removeBusinessPhoto(targetId,index){
 }
 const _cardBusinessPhotos=card;
 card=function(b){let html=_cardBusinessPhotos(b);if(b.businessPhotos&&b.businessPhotos.length)html=html.replace(`src="${coverFor(b)}"`,`src="${b.businessPhotos[0].url}"`);return html};
+function stepBusinessDetailPhoto(id,step){
+ const b=businesses.find(x=>x.id===id),photos=b&&b.businessPhotos;
+ if(!photos||photos.length<2)return;
+ const hero=document.querySelector('#modalContent .detailhero img');if(!hero)return;
+ const index=(Number(hero.dataset.photoIndex||0)+step+photos.length)%photos.length;
+ hero.dataset.photoIndex=String(index);hero.src=photos[index].url;
+ hero.alt=`${pubName(b)} business photo ${index+1}`;
+ document.querySelectorAll('#modalContent .business-photo-gallery img').forEach((thumb,i)=>{thumb.style.outline=i===index?'3px solid var(--teal)':'';thumb.style.outlineOffset=i===index?'2px':''});
+}
 const _detailsBusinessPhotos=details;
 details=function(id){
  _detailsBusinessPhotos(id);const b=businesses.find(x=>x.id===id);if(!b||!b.businessPhotos||!b.businessPhotos.length)return;
- const box=document.getElementById('modalContent'),hero=box.querySelector('.detailhero img');if(hero)hero.src=b.businessPhotos[0].url;
- const heroBox=box.querySelector('.detailhero');if(heroBox&&b.businessPhotos.length>1)heroBox.insertAdjacentHTML('afterend',`<div class="business-photo-gallery" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:-8px 0 18px">${b.businessPhotos.slice(0,8).map((photo,i)=>`<img data-photo-index="${i}" src="${photo.url}" alt="${esc(pubName(b))} business photo ${i+1}" style="width:100%;height:86px;object-fit:cover;border-radius:8px;cursor:zoom-in">`).join('')}</div>`);
+ const box=document.getElementById('modalContent'),hero=box.querySelector('.detailhero img');if(hero){hero.src=b.businessPhotos[0].url;hero.dataset.photoIndex='0'}
+ const heroBox=box.querySelector('.detailhero');if(heroBox&&b.businessPhotos.length>1){
+  heroBox.insertAdjacentHTML('beforeend',`<button type="button" class="detail-photo-arrow detail-photo-prev" aria-label="Previous business photo" title="Previous photo" onclick="stepBusinessDetailPhoto(${b.id},-1)">‹</button><button type="button" class="detail-photo-arrow detail-photo-next" aria-label="Next business photo" title="Next photo" onclick="stepBusinessDetailPhoto(${b.id},1)">›</button>`);
+  heroBox.insertAdjacentHTML('afterend',`<div class="business-photo-gallery" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:-8px 0 18px">${b.businessPhotos.slice(0,8).map((photo,i)=>`<img data-photo-index="${i}" src="${photo.url}" alt="${esc(pubName(b))} business photo ${i+1}" style="width:100%;height:86px;object-fit:cover;border-radius:8px;cursor:zoom-in;${i===0?'outline:3px solid var(--teal);outline-offset:2px':''}">`).join('')}</div>`);
+ }
 };
 </script>
 
@@ -1005,7 +1021,7 @@ document.addEventListener('click',function(e){
  const thumb=e.target.closest&&e.target.closest('#modalContent .business-photo-gallery img');
  const img=hero||thumb;if(!img)return;
  const id=Number(window._activeBusinessPhotoBusinessId);if(!id)return;
- e.preventDefault();openBusinessPhotoViewer(id,hero?0:Number(img.dataset.photoIndex||0));
+ e.preventDefault();openBusinessPhotoViewer(id,hero?Number(hero.dataset.photoIndex||0):Number(img.dataset.photoIndex||0));
 });
 document.addEventListener('keydown',function(e){if(!document.getElementById('businessPhotoViewer')?.classList.contains('open'))return;if(e.key==='Escape')closeBusinessPhotoViewer();if(e.key==='ArrowLeft')browseBusinessPhoto(-1);if(e.key==='ArrowRight')browseBusinessPhoto(1)});
 const _detailsForPhotoViewer=details;
