@@ -12,6 +12,7 @@
   window.thankyounextDb = db;
   let admin = false;
   let contactedListingIds = new Map();
+  let approvalNotifications = [];
   const escapeHtml = value => String(value ?? "").replace(/[&<>\"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const showError = (error, fallback) => {
     console.error(fallback, error);
@@ -31,6 +32,7 @@
 
   function setSignedInUser(sessionUser, profile, isAdmin) {
     admin = !!isAdmin;
+    if (!sessionUser) approvalNotifications = [];
     user = sessionUser ? {
       id: sessionUser.id,
       name: profile?.full_name || sessionUser.user_metadata?.full_name || sessionUser.email?.split("@")[0] || "Member",
@@ -154,6 +156,32 @@
     businesses.forEach(item => { item.contactedAt = item.dbId ? (contactedListingIds.get(item.dbId) || null) : null; });
   }
 
+  async function refreshApprovalNotifications(notifyNew = false) {
+    if (!user) { approvalNotifications = []; renderNav(); return; }
+    const previousIds = new Set(approvalNotifications.map(item => item.id));
+    const { data, error } = await db.from("user_notifications").select("id,title,message,created_at,read_at").order("created_at", { ascending:false }).limit(20);
+    if (error) { console.warn("Could not load notifications", error); return; }
+    approvalNotifications = data || [];
+    renderNav();
+    if (notifyNew) approvalNotifications.filter(item => !item.read_at && !previousIds.has(item.id)).forEach(item => toast(item.title));
+  }
+
+  window.openApprovalNotifications = async function () {
+    const unread = approvalNotifications.filter(item => !item.read_at);
+    if (unread.length) {
+      const ids = unread.map(item => item.id);
+      const { error } = await db.from("user_notifications").update({ read_at:new Date().toISOString() }).in("id", ids);
+      if (error) return showError(error, "Could not mark notifications as read.");
+      const readAt = new Date().toISOString();
+      approvalNotifications = approvalNotifications.map(item => ids.includes(item.id) ? {...item, read_at:readAt} : item);
+      renderNav();
+    }
+    const body = approvalNotifications.length
+      ? approvalNotifications.map(item => `<div class="sumbox"><div><b>${escapeHtml(item.title)}</b><span>${new Date(item.created_at).toLocaleString()}</span></div><p style="margin:8px 0 0">${escapeHtml(item.message)}</p></div>`).join("")
+      : "<p>You have no notifications yet.</p>";
+    setModal("Notifications", body);
+  };
+
   // Persist seller cancellation so withdrawn listings disappear from public Browse.
   cancelSellerListing = async function (id) {
     const listing = businesses.find(item => String(item.id) === String(id));
@@ -203,6 +231,11 @@
     _renderNav();
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminEditQueue()">Review listings</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
+    if (user) {
+      const unreadCount = approvalNotifications.filter(item => !item.read_at).length;
+      const badge = unreadCount ? ` <span style="background:#d94c63;color:#fff;border-radius:99px;padding:1px 7px;font-size:11px;margin-left:3px">${unreadCount}</span>` : "";
+      document.getElementById("navAuth").insertAdjacentHTML("afterbegin", `<button class="btn small" onclick="openApprovalNotifications()">Notifications${badge}</button>`);
+    }
   };
 
   const _coverFor = coverFor;
@@ -465,14 +498,16 @@
 
   db.auth.onAuthStateChange((_event, session) => {
     setTimeout(async () => {
-      try { await loadIdentity(session?.user || null); await Promise.all([refreshListings(),refreshBuyerProfiles(),refreshBuyerListingInterests()]); }
+      try { await loadIdentity(session?.user || null); await Promise.all([refreshListings(),refreshBuyerProfiles(),refreshBuyerListingInterests(),refreshApprovalNotifications()]); }
       catch (error) { showError(error, "Could not connect to the marketplace database."); }
     }, 0);
   });
   db.auth.getSession().then(async ({data,error}) => {
     if (error) throw error;
     await loadIdentity(data.session?.user || null);
-    await Promise.all([refreshListings(),refreshBuyerProfiles(),refreshBuyerListingInterests()]);
+    await Promise.all([refreshListings(),refreshBuyerProfiles(),refreshBuyerListingInterests(),refreshApprovalNotifications()]);
   }).catch(error => showError(error, "Could not connect to the marketplace database."));
+  window.setInterval(() => refreshApprovalNotifications(true), 60000);
+  window.addEventListener("focus", () => refreshApprovalNotifications(true));
 })();
 
