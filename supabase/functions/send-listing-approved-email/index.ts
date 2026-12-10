@@ -90,7 +90,7 @@ Deno.serve(async request => {
         "Idempotency-Key": `listing-approved/${notification.id}`,
       },
       body: JSON.stringify({
-        from: "ThankYouNext <notifications@thankyounext.com>",
+        from: "ThankYouNext <notifications@thankyounext.my>",
         to: [recipient],
         subject,
         text,
