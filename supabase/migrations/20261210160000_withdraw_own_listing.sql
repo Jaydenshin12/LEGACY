@@ -44,3 +44,4 @@ $$;
 
 revoke all on function public.withdraw_own_listing(uuid) from public, anon, authenticated;
 grant execute on function public.withdraw_own_listing(uuid) to authenticated;
+notify pgrst, 'reload schema';
