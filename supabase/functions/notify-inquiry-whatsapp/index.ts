@@ -27,7 +27,7 @@ Deno.serve(async (request: Request) => {
   const phoneNumberId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
   const recipient = Deno.env.get("WHATSAPP_ADMIN_TO");
   const templateName = Deno.env.get("WHATSAPP_TEMPLATE_NAME") || "new_inquiry_admin";
-  const templateLanguage = Deno.env.get("WHATSAPP_TEMPLATE_LANGUAGE") || "en_US";
+  const templateLanguage = Deno.env.get("WHATSAPP_TEMPLATE_LANGUAGE") || "en";
   const graphVersion = Deno.env.get("WHATSAPP_GRAPH_API_VERSION") || "v27.0";
 
   if (!authorization || !supabaseUrl || !supabaseKey) return reply(401, { error: "Sign in is required." });
