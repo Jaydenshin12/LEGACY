@@ -17,6 +17,16 @@
     toast(error?.message || fallback);
   };
   const safeName = name => String(name || "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100);
+  window.toggleAuthPasswordVisibility = button => {
+    const input = button.parentElement.querySelector("input");
+    const reveal = input.type === "password";
+    input.type = reveal ? "text" : "password";
+    button.setAttribute("aria-pressed", String(reveal));
+    button.setAttribute("aria-label", reveal ? "Hide password" : "Show password");
+    button.innerHTML = reveal
+      ? '<svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c5 0 8.5 4.5 9.5 7-.4 1-1.1 2-2.1 3M6.2 6.2C3.9 7.6 2.8 9.6 2.5 12c.8 2 3.8 7 9.5 7 1 0 2-.2 2.9-.5"/></svg>'
+      : '<svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 12s3.2-7 9.5-7 9.5 7 9.5 7-3.2 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  };
 
   function setSignedInUser(sessionUser, profile, isAdmin) {
     admin = !!isAdmin;
@@ -156,7 +166,7 @@
       <form onsubmit="doAuth(event,${signup})"><div class="formgrid">
         ${signup ? '<label class="full">Full name<input name="name" required maxlength="120"></label>' : ""}
         <label class="full">Email<input name="email" type="email" required autocomplete="email"></label>
-        <label class="full">Password<input name="pw" type="password" required minlength="8" autocomplete="${signup ? "new-password" : "current-password"}"></label>
+        <label class="full">Password<span style="display:block;position:relative;margin-top:6px"><input name="pw" type="password" required minlength="8" autocomplete="${signup ? "new-password" : "current-password"}" style="margin:0;padding-right:46px"><button type="button" aria-label="Show password" aria-pressed="false" onclick="toggleAuthPasswordVisibility(this)" style="position:absolute;right:5px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted)"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 12s3.2-7 9.5-7 9.5 7 9.5 7-3.2 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
         ${signup ? '<label class="full">I am a<select name="role"><option>Buyer</option><option>Seller</option><option>Both</option></select></label>' : ""}
       </div><button class="btn primary" style="margin-top:16px;width:100%">${signup ? "Create account" : "Log in"}</button>
       <p style="text-align:center;font-size:13px;color:var(--muted);margin:14px 0 0">${signup ? "Already registered?" : "New to thankyounext?"} <a href="#" style="color:var(--teal);font-weight:700" onclick="authModal('${signup ? "login" : "signup"}',window._next);return false">${signup ? "Log in" : "Create an account"}</a></p></form>`);
