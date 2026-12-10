@@ -212,12 +212,16 @@ const rm=n=>'RM '+n.toLocaleString('en-MY');
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function setModal(t,h){document.getElementById('modalTitle').textContent=t;document.getElementById('modalContent').innerHTML=h;document.getElementById('modalback').classList.add('show')}
 function renderNav(){
+ const isAdmin=!!(user&&user.role==='Admin');
  const isBuyer=!!(user&&['Buyer','Both'].includes(user.role));
  const isSeller=!!(user&&['Seller','Both'].includes(user.role));
  const savedLink=document.getElementById('navSavedLink');
- if(savedLink)savedLink.hidden=isBuyer;
+ if(savedLink)savedLink.hidden=isBuyer||isAdmin;
+ const navLinks=document.querySelector('.navlinks');
+ if(navLinks)navLinks.style.display=isAdmin?'none':'';
  document.getElementById('navAuth').innerHTML=user
-  ?`${isSeller?'<button class="btn small" onclick="openMyListings()">My Listings</button>':''}${isBuyer?'<button class="btn small" onclick="openMyInterests()">My Interests</button>':''}<button class="btn small nb-sell" onclick="openModal('sell')">Find a successor</button><button class="btn small nb-buy" onclick="startBuyerProfile()">Build buyer profile</button><button class="btn small" onclick="myAccount()">Account</button><button class="btn small" onclick="logout()">Log out</button>`
+  ?isAdmin?`<button class="btn small" onclick="myAccount()">Account</button><button class="btn small" onclick="logout()">Log out</button>`
+   :`${isSeller?'<button class="btn small" onclick="openMyListings()">My Listings</button>':''}${isBuyer?'<button class="btn small" onclick="openMyInterests()">My Interests</button>':''}<button class="btn small nb-sell" onclick="openModal('sell')">Find a successor</button><button class="btn small nb-buy" onclick="startBuyerProfile()">Build buyer profile</button><button class="btn small" onclick="myAccount()">Account</button><button class="btn small" onclick="logout()">Log out</button>`
   :`<button class="btn small nb-sell" onclick="openModal('sell')">Find a successor</button><button class="btn small nb-buy" onclick="startBuyerProfile()">Build buyer profile</button><button class="btn small" onclick="authModal('login')">Log in</button><button class="btn small" onclick="authModal('signup')">Sign up</button>`;
 }
 function logout(){user=null;renderNav();closeModal();toast('Logged out')}
@@ -327,8 +331,11 @@ function toggleProfileVisibility(){
 addEventListener('hashchange',()=>{const n=location.hash==='#buyers'?'buyers':'home';if(n!==curPage){curPage=n;route()}});route();
 
 function renderMode(){
+ const bar=document.getElementById('modebar');
+ if(user&&user.role==='Admin'){bar.innerHTML='';bar.style.display='none';return}
+ bar.style.display='';
  const buy=curPage==='buyers',nb=BUYERS.length+(myProfile&&myProfile.visible?1:0);
- document.getElementById('modebar').innerHTML=`<a href="#businesses" onclick="return go('home','businesses')" class="mb ${buy?'':'on'}">🏪 Browse businesses <small>${businesses.length}</small></a><a href="#buyers" onclick="return go('buyers')" class="mu ${buy?'on':''}">🧑‍💼 Browse buyers <small>${nb}</small></a>`;
+ bar.innerHTML=`<a href="#businesses" onclick="return go('home','businesses')" class="mb ${buy?'':'on'}">🏪 Browse businesses <small>${businesses.length}</small></a><a href="#buyers" onclick="return go('buyers')" class="mu ${buy?'on':''}">🧑‍💼 Browse buyers <small>${nb}</small></a>`;
 }
 const _rb=renderBuyers;renderBuyers=function(){_rb();renderMode()};
 if(location.hash==='#buyers'){curPage='buyers';route()}
