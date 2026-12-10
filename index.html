@@ -190,7 +190,8 @@ function renderFeatured(){document.getElementById('featured').innerHTML=business
 function syncIndustryFilters(){
  const custom=businesses.map(b=>String(b.industry||'').trim()).filter(Boolean);
  const choices=[...new Set([...INDS,...custom])].sort((a,b)=>a.localeCompare(b));
- ['heroIndustry','industry'].forEach(id=>{const select=document.getElementById(id);if(!select)return;const selected=select.value;select.innerHTML='<option value="">All industries</option>'+choices.map(i=>`<option value="${esc(i)}">${esc(i)}</option>`).join('');select.value=choices.includes(selected)?selected:''});
+ const escapeOption=value=>String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+ ['heroIndustry','industry'].forEach(id=>{const select=document.getElementById(id);if(!select)return;const selected=select.value;select.innerHTML='<option value="">All industries</option>'+choices.map(i=>`<option value="${escapeOption(i)}">${escapeOption(i)}</option>`).join('');select.value=choices.includes(selected)?selected:''});
 }
 function renderListings(){syncIndustryFilters();let data=businesses.filter(b=>{let kw=document.getElementById('kw').value.toLowerCase(),ind=document.getElementById('industry').value,loc=document.getElementById('location').value,max=+document.getElementById('maxPrice').value,min=+document.getElementById('minRevenue').value;return (!kw||(pubName(b)+' '+b.industry+' '+b.desc+' '+b.area).toLowerCase().includes(kw))&&(!ind||b.industry===ind)&&(!loc||(loc==='Klang Valley'?KV_STATES.includes(b.location):b.location===loc))&&(!max||b.price<=max)&&(!min||b.revenue>=min)});let sort=document.getElementById('sort').value;if(sort==='priceLow')data.sort((a,b)=>a.price-b.price);if(sort==='priceHigh')data.sort((a,b)=>b.price-a.price);if(sort==='revenueHigh')data.sort((a,b)=>b.revenue-a.revenue);if(sort==='newest')data.sort((a,b)=>b.date-a.date);if(savedMode)data=data.filter(b=>saved.has(b.id));document.getElementById('resultCount').textContent=`${data.length} ${savedMode?'saved ':' '}business${data.length===1?'':'es'} found`;document.getElementById('listings').innerHTML=data.length?data.map(card).join(''):`<div class="empty">No businesses match your filters. Try widening your search.</div>`}
 function toggleSave(id,e){e.stopPropagation();if(saved.has(id))saved.delete(id);else saved.add(id);document.getElementById('savedCount').textContent=saved.size;renderFeatured();renderListings();toast(saved.has(id)?'Saved to your shortlist':'Removed from shortlist')}
@@ -204,6 +205,7 @@ function openModal(type){let back=document.getElementById('modalback');if(type==
 function closeModal(){document.getElementById('modalback').classList.remove('show')}
 function backdropClose(e){if(e.target.id==='modalback')closeModal()}
 function toast(msg){let t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2400)}
+const INDS=["Food & Beverage","Retail","Services","Technology","Manufacturing","Education","Healthcare & Medical","Construction","Real Estate","Transportation & Logistics","Agriculture","Hospitality & Tourism","Beauty & Wellness","Automotive","Wholesale & Distribution","Finance & Insurance","Professional Services","Media & Entertainment","E-commerce","Energy & Utilities"];
 renderFeatured();renderListings();
 
 /* ===== Accounts (demo UI, in-memory only) ===== */
@@ -252,7 +254,7 @@ function myAccount(){
 renderNav();
 
 /* ===== Buyers page: buyer profiles ===== */
-const INDS=["Food & Beverage","Retail","Services","Technology","Manufacturing","Education","Healthcare & Medical","Construction","Real Estate","Transportation & Logistics","Agriculture","Hospitality & Tourism","Beauty & Wellness","Automotive","Wholesale & Distribution","Finance & Insurance","Professional Services","Media & Entertainment","E-commerce","Energy & Utilities"];
+
 const LOCS=['Kuala Lumpur','Selangor','Penang','Johor'];
 const BUYERS=[];
 let myProfile=null,bTab='browse',bInd='',bPrice='';
