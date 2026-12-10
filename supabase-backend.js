@@ -165,8 +165,8 @@
   const _renderNav = renderNav;
   renderNav = function () {
     _renderNav();
-    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small" onclick="adminEditQueue()">Review listings</button>');
-    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small" onclick="adminInquiries()">Review inquiries</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminEditQueue()">Review listings</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
   };
 
   const _coverFor = coverFor;
