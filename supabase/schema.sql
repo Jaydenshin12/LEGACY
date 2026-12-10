@@ -37,8 +37,11 @@ $$;
 revoke all on function public.is_marketplace_admin() from public;
 grant execute on function public.is_marketplace_admin() to authenticated;
 
+create sequence if not exists public.business_listing_code_seq;
+
 create table if not exists public.business_listings (
   id uuid primary key default gen_random_uuid(),
+  listing_code text not null unique,
   owner_id uuid not null references auth.users(id) on delete cascade,
   anonymous_title text not null,
   industry text not null,
@@ -54,6 +57,26 @@ create table if not exists public.business_listings (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+create or replace function public.assign_business_listing_code()
+returns trigger
+language plpgsql
+set search_path = ''
+as $
+declare
+  next_code text;
+begin
+  next_code := nextval('public.business_listing_code_seq'::regclass)::text;
+  new.listing_code := 'TN-' || case when length(next_code) < 6 then lpad(next_code, 6, '0') else next_code end;
+  return new;
+end;
+$;
+
+drop trigger if exists business_listings_assign_code on public.business_listings;
+create trigger business_listings_assign_code
+before insert on public.business_listings
+for each row execute function public.assign_business_listing_code();
+grant usage, select on sequence public.business_listing_code_seq to authenticated;
+
 create index if not exists business_listings_status_created_idx on public.business_listings (publication_status, created_at desc);
 create index if not exists business_listings_owner_idx on public.business_listings (owner_id, created_at desc);
 
@@ -77,6 +100,15 @@ create table if not exists public.listing_files (
 );
 create index if not exists listing_files_listing_idx on public.listing_files (listing_id, file_kind);
 
+create table if not exists public.buyer_listing_interests (
+  buyer_id uuid not null references auth.users(id) on delete cascade,
+  listing_id uuid not null references public.business_listings(id) on delete cascade,
+  contacted_at timestamptz not null default now(),
+  primary key (buyer_id, listing_id)
+);
+create index if not exists buyer_listing_interests_buyer_contacted_idx
+  on public.buyer_listing_interests (buyer_id, contacted_at desc);
+
 create table if not exists public.buyer_inquiries (
   id uuid primary key default gen_random_uuid(),
   listing_id uuid references public.business_listings(id) on delete set null,
@@ -91,6 +123,7 @@ alter table public.business_listings enable row level security;
 alter table public.business_listing_private enable row level security;
 alter table public.listing_files enable row level security;
 alter table public.buyer_inquiries enable row level security;
+alter table public.buyer_listing_interests enable row level security;
 
 drop policy if exists "profile read own" on public.profiles;
 create policy "profile read own" on public.profiles for select to authenticated using (id = (select auth.uid()));
@@ -140,6 +173,20 @@ create policy "signed in buyers submit inquiries" on public.buyer_inquiries for 
   sender_id = (select auth.uid()) and (listing_id is null or exists (select 1 from public.business_listings l where l.id = listing_id and l.publication_status = 'approved'))
 );
 grant select, insert on public.buyer_inquiries to authenticated;
+drop policy if exists "buyers read own listing interests" on public.buyer_listing_interests;
+create policy "buyers read own listing interests" on public.buyer_listing_interests for select to authenticated
+using (buyer_id = (select auth.uid()));
+drop policy if exists "buyers record own listing contacts" on public.buyer_listing_interests;
+create policy "buyers record own listing contacts" on public.buyer_listing_interests for insert to authenticated with check (
+  buyer_id = (select auth.uid())
+  and exists (select 1 from public.profiles p where p.id = (select auth.uid()) and p.role in ('Buyer','Both'))
+  and exists (select 1 from public.business_listings l where l.id = listing_id and l.publication_status = 'approved')
+);
+drop policy if exists "buyers update own listing contacts" on public.buyer_listing_interests;
+create policy "buyers update own listing contacts" on public.buyer_listing_interests for update to authenticated
+using (buyer_id = (select auth.uid()))
+with check (buyer_id = (select auth.uid()));
+grant select, insert, update on public.buyer_listing_interests to authenticated;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('seller-submissions','seller-submissions',false,5242880,array['image/jpeg','image/png','image/webp','application/pdf'])
