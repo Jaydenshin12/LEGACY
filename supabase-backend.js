@@ -446,7 +446,14 @@
     const listing = businesses.find(b => String(b.id) === String(id)); if (!listing) return;
     const { error } = await db.from("business_listings").update({ publication_status:"approved", updated_at:new Date().toISOString() }).eq("id", listing.dbId);
     if (error) return showError(error, "Could not approve listing.");
-    await refreshListings(); toast("Listing approved.");
+    const { error: emailError } = await db.functions.invoke("send-listing-approved-email", { body:{ listingId:listing.dbId } });
+    await refreshListings();
+    if (emailError) {
+      console.warn("Listing approved, but the approval email could not be sent.", emailError);
+      toast("Listing approved. The in-app notification is ready, but the email service still needs setup.");
+      return;
+    }
+    toast("Listing approved and the owner was emailed.");
   };
   rejectBusinessListing = async function (id) {
     if (!admin) return toast("Administrator access is required.");
