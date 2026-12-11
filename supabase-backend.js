@@ -258,7 +258,7 @@
   const _renderNav = renderNav;
   renderNav = function () {
     _renderNav();
-    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminEditQueue()">Review listings</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
     if (user) {
       const unreadCount = approvalNotifications.filter(item => !item.read_at).length;
@@ -467,6 +467,22 @@
     if (error) return toast(await functionErrorMessage(error, "Could not send the approval email."));
     toast("Approval email sent to the listing owner.");
   };
+  window.adminListingQueue = async function () {
+    if (!admin) return toast("Administrator access is required.");
+    try {
+      await refreshListings();
+    } catch (error) {
+      return showError(error, "Could not refresh listings waiting for review.");
+    }
+    const pending = businesses.filter(b => b.publicationStatus === "pending");
+    const approved = businesses.filter(b => b.publicationStatus === "approved").slice(0, 10);
+    const pendingCards = pending.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><p>Asking ${rm(b.price)} · Revenue ${rm(b.revenue)} · Profit ${rm(b.profit)}</p><div style="display:flex;gap:8px;flex-wrap:wrap">${(b.listingFiles || []).map(file => `<button class="btn small" onclick="openSupabaseListingFile('${escapeHtml(file.storage_path)}')">Review ${file.file_kind === "photo" ? "photo" : "document"}</button>`).join("")}</div><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" onclick="approveBusinessListing('${b.id}')">Approve listing</button><button class="btn" onclick="rejectBusinessListing('${b.id}')">Decline</button></div></div>`).join("");
+    const approvedCards = approved.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.listingCode || b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><button class="btn small" style="margin-top:10px" onclick="sendApprovalEmailForListing('${escapeHtml(b.dbId)}')">Send approval email</button></div>`).join("");
+    const body = (pendingCards || "<p>No listing submissions are waiting for review.</p>") +
+      (approvedCards ? `<h3 style="margin-top:22px">Recently approved · resend email</h3>${approvedCards}` : "");
+    setModal("Business approvals", body);
+  };
+
   submitBusinessEdit = async function (event, id) {
     event.preventDefault();
     const listing = businesses.find(item => String(item.id) === String(id));
@@ -565,9 +581,14 @@
       p_request_id:requestId, p_action:"approve", p_admin_note:""
     });
     if (error) return showError(error, "Could not approve this edit request.");
+    const { error: emailError } = await db.functions.invoke("send-business-edit-approved-email", { body:{ requestId } });
     try { await refreshListings(); } catch (refreshError) { console.warn("Edit approved; listing refresh failed.", refreshError); }
-    toast("Edit request approved and listing updated.");
     await adminEditQueue();
+    if (emailError) {
+      console.warn("Edit approved, but the owner email could not be sent.", emailError);
+      return toast(`Edit approved and published, but email failed: ${await functionErrorMessage(emailError, "please retry.")}`);
+    }
+    toast("Edit request approved, listing updated, and owner emailed.");
   };
 
   window.rejectBusinessEditRequest = async function (requestId) {
@@ -594,11 +615,10 @@
     const { error } = await db.from("business_listings").update({ publication_status:"approved", updated_at:new Date().toISOString() }).eq("id", listing.dbId);
     if (error) return showError(error, "Could not approve listing.");
     const { error: emailError } = await db.functions.invoke("send-listing-approved-email", { body:{ listingId:listing.dbId } });
-    await refreshListings();
+    await adminListingQueue();
     if (emailError) {
       console.warn("Listing approved, but the approval email could not be sent.", emailError);
-      toast(`Listing approved, but email failed: ${await functionErrorMessage(emailError, "please try again.")}`);
-      return;
+      return toast(`Listing approved, but email failed: ${await functionErrorMessage(emailError, "please try again.")}`);
     }
     toast("Listing approved and the owner was emailed.");
   };
@@ -607,7 +627,7 @@
     const listing = businesses.find(b => String(b.id) === String(id)); if (!listing) return;
     const { error } = await db.from("business_listings").update({ publication_status:"rejected", updated_at:new Date().toISOString() }).eq("id", listing.dbId);
     if (error) return showError(error, "Could not decline listing.");
-    await refreshListings(); toast("Listing declined.");
+    await adminListingQueue(); toast("Listing declined.");
   };
 
   saveProfile = async function (event) {
