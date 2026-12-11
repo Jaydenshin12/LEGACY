@@ -18,6 +18,23 @@ function escapeHtml(value: unknown) {
   })[character]!);
 }
 
+async function createDeliveryLog(client: any, values: Record<string, unknown>) {
+  const { data, error } = await client.from("email_delivery_logs").insert(values).select("id").single();
+  if (error || !data) {
+    console.error("Could not create email delivery log.", error?.code || "unknown");
+    throw new Error("Could not record the email attempt. No email was sent.");
+  }
+  return String(data.id);
+}
+
+async function updateDeliveryLog(client: any, id: string, values: Record<string, unknown>) {
+  try {
+    const { error } = await client.from("email_delivery_logs").update({ ...values, updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) { console.error("Could not update email delivery log.", error.code || "unknown"); return false; }
+    return true;
+  } catch (error) { console.error("Could not update email delivery log.", error); return false; }
+}
+
 Deno.serve(async request => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (request.method !== "POST") return reply(405, { error: "Method not allowed." });
@@ -33,6 +50,8 @@ Deno.serve(async request => {
   }
   if (!authorization?.startsWith("Bearer ")) return reply(401, { error: "Sign in as an administrator." });
 
+  let deliveryLogId = "";
+  let logClient: any = null;
   try {
     const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authorization } },
@@ -48,15 +67,10 @@ Deno.serve(async request => {
     const listingId = typeof body.listingId === "string" ? body.listingId : "";
     if (!/^[0-9a-f-]{36}$/i.test(listingId)) return reply(400, { error: "A valid listing ID is required." });
 
-    if (!resendKey) {
-      console.error("RESEND_API_KEY is not configured in Supabase Edge Function secrets.");
-      return reply(503, { error: "Email sending is not configured yet. The listing is approved and the in-app notification is available." });
-    }
-
     const adminClient = createClient(supabaseUrl, serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    const adminClient = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    logClient = adminClient;
     const { data: listing, error: listingError } = await adminClient.from("business_listings")
       .select("id,owner_id,listing_code,industry,area,state,publication_status")
       .eq("id", listingId).maybeSingle();
@@ -68,10 +82,21 @@ Deno.serve(async request => {
     if (listing.publication_status !== "approved") return reply(409, { error: "This listing has not been approved." });
 
     const { data: ownerResult, error: ownerError } = await adminClient.auth.admin.getUserById(listing.owner_id);
-    const recipient = ownerResult?.user?.email;
-    if (ownerError || !recipient) return reply(422, { error: "The listing owner does not have an email address on their account." });
-
+    const recipient = ownerResult?.user?.email || null;
     const listingLabel = listing.listing_code || "your business";
+    const noRecipientError = ownerError || !recipient ? "The listing owner does not have an email address on their account." : null;
+    deliveryLogId = await createDeliveryLog(adminClient, {
+      listing_id:listing.id, edit_request_id:null, listing_code:listingLabel,
+      email_type:"listing_approved", recipient, status:noRecipientError ? "failed" : "sending",
+      error_message:noRecipientError, triggered_by:actor.id
+    });
+    if (noRecipientError) return reply(422, { error: noRecipientError });
+    if (!resendKey) {
+      const message = "Email sending is not configured yet. The listing is approved and the in-app notification is available.";
+      await updateDeliveryLog(adminClient, deliveryLogId, { status:"failed", error_message:message });
+      console.error("RESEND_API_KEY is not configured in Supabase Edge Function secrets.");
+      return reply(503, { error: message });
+    }
     const location = [listing.area, listing.state].filter(Boolean).join(", ");
     const siteUrl = (Deno.env.get("SITE_URL") || "https://teamlegacy2.vercel.app").replace(/\/$/, "");
     const subject = "Your ThankYouNext listing is approved";
@@ -83,7 +108,7 @@ Deno.serve(async request => {
       headers: {
         Authorization: `Bearer ${resendKey}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": `listing-approved/${listing.id}`,
+        "Idempotency-Key": `listing-approved/${deliveryLogId}`,
       },
       body: JSON.stringify({
         from: "ThankYouNext <notifications@thankyounext.my>",
@@ -95,12 +120,23 @@ Deno.serve(async request => {
     });
     if (!emailResponse.ok) {
       const providerError = await emailResponse.text();
+      await updateDeliveryLog(adminClient, deliveryLogId, { status:"failed", error_message:providerError.slice(0, 1000) });
       console.error("Resend email request failed.", providerError.slice(0, 1200));
       return reply(502, { error: "The approval email could not be sent. The in-app notification is still available." });
     }
 
-    return reply(200, { sent: true, to: recipient });
+    const providerResult = await emailResponse.json().catch(() => ({}));
+    const logged = await updateDeliveryLog(adminClient, deliveryLogId, {
+      status:"accepted",
+      provider_message_id:typeof providerResult.id === "string" ? providerResult.id : null,
+      error_message:null
+    });
+    return reply(200, { sent:true, status:"accepted", logged });
   } catch (error) {
+    if (logClient && deliveryLogId) {
+      const message = error instanceof Error ? error.message : "Unexpected email sending error.";
+      await updateDeliveryLog(logClient, deliveryLogId, { status:"failed", error_message:message.slice(0, 1000) });
+    }
     console.error("Approval email function failed.", error);
     return reply(500, { error: "The approval email could not be sent." });
   }
