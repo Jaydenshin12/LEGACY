@@ -861,7 +861,11 @@ function rejectBusinessEdit(id){
 const _renderNavEditBase=renderNav;
 renderNav=function(){
  _renderNavEditBase();
- if(user&&user.role==='Admin')document.getElementById('navAuth').insertAdjacentHTML('afterbegin','<button class="btn small admin-review" onclick="adminEditQueue()">Review business edits</button>');
+ if(user&&user.role==='Admin'){
+  const count=window.adminReviewCounts?.edits||0;
+  const badge='<span data-review-count="edits" aria-label="'+count+' items waiting for review" style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;margin-left:5px;border-radius:999px;background:#e8f7f4;color:#0d7168;font-size:12px;font-weight:800;line-height:1">'+count+'</span>';
+  document.getElementById('navAuth').insertAdjacentHTML('afterbegin','<button class="btn small admin-review" onclick="adminEditQueue()">Review business edits '+badge+'</button>');
+ }
 };
 renderNav();refreshAll();
 </script>
