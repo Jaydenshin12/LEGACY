@@ -15,6 +15,23 @@ function escapeHtml(value: unknown) {
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[c]!);
 }
+async function createDeliveryLog(client: any, values: Record<string, unknown>) {
+  const { data, error } = await client.from("email_delivery_logs").insert(values).select("id").single();
+  if (error || !data) {
+    console.error("Could not create email delivery log.", error?.code || "unknown");
+    throw new Error("Could not record the email attempt. No email was sent.");
+  }
+  return String(data.id);
+}
+
+async function updateDeliveryLog(client: any, id: string, values: Record<string, unknown>) {
+  try {
+    const { error } = await client.from("email_delivery_logs").update({ ...values, updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) { console.error("Could not update email delivery log.", error.code || "unknown"); return false; }
+    return true;
+  } catch (error) { console.error("Could not update email delivery log.", error); return false; }
+}
+
 Deno.serve(async request => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (request.method !== "POST") return reply(405, { error: "Method not allowed." });
@@ -27,6 +44,8 @@ Deno.serve(async request => {
   if (!supabaseUrl || !anonKey || !serviceKey) return reply(500, { error: "Email service is not configured." });
   if (!authorization?.startsWith("Bearer ")) return reply(401, { error: "Sign in as an administrator." });
 
+  let deliveryLogId = "";
+  let logClient: any = null;
   try {
     const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authorization } },
@@ -39,10 +58,13 @@ Deno.serve(async request => {
 
     const body = await request.json().catch(() => ({}));
     const requestId = typeof body.requestId === "string" ? body.requestId : "";
+    const action = body.action === "rejected" ? "rejected" : "approved";
+    if (body.action && body.action !== "approved" && body.action !== "rejected") {
+      return reply(400, { error: "A valid edit decision is required." });
+    }
     if (!/^[0-9a-f-]{36}$/i.test(requestId)) return reply(400, { error: "A valid edit request ID is required." });
-    if (!resendKey) return reply(503, { error: "Email sending is not configured. Add RESEND_API_KEY in Supabase Edge Function Secrets." });
-
     const service = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    logClient = service;
     const { data: edit, error: editError } = await service.from("business_listing_edit_requests")
       .select("id,listing_id,owner_id,status")
       .eq("id", requestId).maybeSingle();
@@ -51,28 +73,49 @@ Deno.serve(async request => {
       return reply(500, { error: "Could not look up the edit request." });
     }
     if (!edit) return reply(404, { error: "The edit request was not found." });
-    if (edit.status !== "approved") return reply(409, { error: "The edit request is not approved." });
+    if (edit.status !== action) return reply(409, { error: "The edit request does not match this email status." });
 
     const [{ data: listing, error: listingError }, { data: ownerResult, error: ownerError }] = await Promise.all([
       service.from("business_listings").select("listing_code").eq("id", edit.listing_id).maybeSingle(),
       service.auth.admin.getUserById(edit.owner_id),
     ]);
-    if (listingError || !listing) return reply(500, { error: "Could not look up the approved listing." });
-    const recipient = ownerResult?.user?.email;
-    if (ownerError || !recipient) return reply(422, { error: "The listing owner does not have an email address on their account." });
+    if (listingError || !listing) return reply(500, { error: "Could not look up the listing for this edit request." });
+    const recipient = ownerResult?.user?.email || null;
+    const code = listing.listing_code || "your listing";
+    const eventType = action === "rejected" ? "edit_rejected" : "edit_approved";
+    const noRecipientError = ownerError || !recipient ? "The listing owner does not have an email address on their account." : null;
+    deliveryLogId = await createDeliveryLog(service, {
+      listing_id:edit.listing_id, edit_request_id:edit.id, listing_code:code,
+      email_type:eventType, recipient, status:noRecipientError ? "failed" : "sending",
+      error_message:noRecipientError, triggered_by:actor.id
+    });
+    if (noRecipientError) return reply(422, { error: noRecipientError });
+    if (!resendKey) {
+      const message = "Email sending is not configured. Add RESEND_API_KEY in Supabase Edge Function Secrets.";
+      await updateDeliveryLog(service, deliveryLogId, { status:"failed", error_message:message });
+      return reply(503, { error: message });
+    }
 
     const siteUrl = (Deno.env.get("SITE_URL") || "https://teamlegacy2.vercel.app").replace(/\/$/, "");
-    const code = listing.listing_code || "your listing";
-    const subject = "Your ThankYouNext listing changes were approved";
-    const text = `Your requested changes to listing ${code} have been approved and are now live.\n\nView your listing at ${siteUrl}.\n\nThankYouNext`;
-    const html = `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#173b3a;max-width:600px;margin:auto;padding:24px"><h1 style="font-size:24px">Your listing changes are approved</h1><p>Your requested changes to listing <strong>${escapeHtml(code)}</strong> have been approved and are now live.</p><p><a href="${escapeHtml(siteUrl)}" style="display:inline-block;background:#167f78;color:white;text-decoration:none;padding:12px 18px;border-radius:6px">View ThankYouNext</a></p><p style="color:#607674;font-size:13px">Thank you for listing with ThankYouNext.</p></div>`;
-
+    const declined = action === "rejected";
+    const subject = declined
+      ? "Update on your ThankYouNext listing change request"
+      : "Your ThankYouNext listing changes were approved";
+    const summary = declined
+      ? `Your requested changes to listing ${code} were not approved. Your current listing remains unchanged.`
+      : `Your requested changes to listing ${code} have been approved and are now live.`;
+    const nextStep = declined
+      ? "You can review your listing and submit a new edit request from your account."
+      : "View your updated listing on ThankYouNext.";
+    const text = `${summary}\n\n${nextStep}\n\nVisit ${siteUrl}.\n\nThankYouNext`;
+    const title = declined ? "Your edit request was not approved" : "Your listing changes are approved";
+    const html = `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#173b3a;max-width:600px;margin:auto;padding:24px"><h1 style="font-size:24px">${title}</h1><p>${escapeHtml(summary)}</p><p>${escapeHtml(nextStep)}</p><p><a href="${escapeHtml(siteUrl)}" style="display:inline-block;background:#167f78;color:white;text-decoration:none;padding:12px 18px;border-radius:6px">View ThankYouNext</a></p><p style="color:#607674;font-size:13px">Thank you for listing with ThankYouNext.</p></div>`;
     const result = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${resendKey}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": `listing-edit-approved/${edit.id}`,
+        "Idempotency-Key": `listing-edit-${action}/${deliveryLogId}`,
       },
       body: JSON.stringify({
         from: "ThankYouNext <notifications@thankyounext.my>",
@@ -84,12 +127,23 @@ Deno.serve(async request => {
     });
     if (!result.ok) {
       const providerError = await result.text();
-      console.error("Resend edit approval email failed.", providerError.slice(0, 1200));
-      return reply(502, { error: "The edit was approved, but its email could not be sent. Check the Resend error in Supabase logs." });
+      await updateDeliveryLog(service, deliveryLogId, { status:"failed", error_message:providerError.slice(0, 1000) });
+      console.error(`Resend edit ${action} email failed.`, providerError.slice(0, 1200));
+      return reply(502, { error: "The edit decision was saved, but its email could not be sent. Check the Resend error in Supabase logs." });
     }
-    return reply(200, { sent: true });
+    const providerResult = await result.json().catch(() => ({}));
+    const logged = await updateDeliveryLog(service, deliveryLogId, {
+      status:"accepted",
+      provider_message_id:typeof providerResult.id === "string" ? providerResult.id : null,
+      error_message:null
+    });
+    return reply(200, { sent:true, status:"accepted", logged });
   } catch (error) {
-    console.error("Edit approval email function failed.", error);
-    return reply(500, { error: "The edit approval email could not be sent." });
+    if (logClient && deliveryLogId) {
+      const message = error instanceof Error ? error.message : "Unexpected email sending error.";
+      await updateDeliveryLog(logClient, deliveryLogId, { status:"failed", error_message:message.slice(0, 1000) });
+    }
+    console.error("Edit decision email function failed.", error);
+    return reply(500, { error: "The edit decision email could not be sent." });
   }
 });
