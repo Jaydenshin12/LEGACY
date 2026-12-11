@@ -526,11 +526,11 @@
     const form = new FormData(event.target);
     const licenseFile = form.get("license");
     if (!licenseFile || !licenseFile.size) return toast("Attach the business licence or registration.");
-    if (!/\\.(pdf|jpe?g|png)$/i.test(licenseFile.name) || licenseFile.size > 5 * 1024 * 1024) return toast("Use a PDF, JPG or PNG file up to 5 MB.");
+    if (!/\.(pdf|jpe?g|png|webp)$/i.test(licenseFile.name) || licenseFile.size > 5 * 1024 * 1024) return toast("Use a PDF, JPG, PNG or WebP file up to 5 MB.");
     const photoInput = event.target.elements.photos;
     const photoFiles = selectedBusinessPhotos(photoInput);
     if (photoFiles.length === 1 || photoFiles.length > 8) return toast("Upload 2–8 photos to replace the current business photos.");
-    if (photoFiles.some(file => !/\\.(jpe?g|png|webp)$/i.test(file.name) || file.size > 5 * 1024 * 1024)) return toast("Use JPG, PNG or WebP photos up to 5 MB each.");
+    if (photoFiles.some(file => !/\.(jpe?g|png|webp)$/i.test(file.name) || file.size > 5 * 1024 * 1024)) return toast("Use JPG, PNG or WebP photos up to 5 MB each.");
     const revenue = Number(form.get("revenue")), profit = Number(form.get("profit")), price = Number(form.get("price"));
     if (!Number.isFinite(revenue) || revenue <= 0 || !Number.isFinite(profit) || !Number.isFinite(price) || price <= 0) return toast("Check the revenue, profit, and asking price.");
     const employeeInput = String(form.get("employees") || "").trim();
