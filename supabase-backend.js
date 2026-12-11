@@ -19,6 +19,15 @@
     toast(error?.message || fallback);
   };
   const safeName = name => String(name || "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100);
+  const functionErrorMessage = async (error, fallback) => {
+    try {
+      if (error?.context && typeof error.context.json === "function") {
+        const body = await error.context.json();
+        if (body?.error) return body.error;
+      }
+    } catch (_) {}
+    return error?.message || fallback;
+  };
   window.toggleAuthPasswordVisibility = button => {
     const input = button.parentElement.querySelector("input");
     const reveal = input.type === "password";
@@ -140,6 +149,26 @@
         mine:row.owner_id === user?.id, ownerEmail:row.owner_id === user?.id ? user.email : "", dv:"pending", listingFiles:fileGroups.get(row.id) || []
       };
     });
+    if (user) {
+      const { data: editRows, error: editError } = await db.from("business_listing_edit_requests")
+        .select("listing_id,proposed_changes,license_original_name,status,admin_note,created_at")
+        .eq("owner_id", user.id)
+        .order("created_at", { ascending:false });
+      if (editError) throw editError;
+      const latestEditByListing = new Map();
+      (editRows || []).forEach(row => {
+        if (!latestEditByListing.has(row.listing_id)) latestEditByListing.set(row.listing_id, row);
+      });
+      mapped.forEach(item => {
+        const edit = latestEditByListing.get(item.dbId);
+        if (!edit) return;
+        item.pendingEdit = edit.status === "pending" ? {
+          changes:edit.proposed_changes, licenseName:edit.license_original_name, submittedAt:edit.created_at
+        } : null;
+        item.editStatus = edit.status === "approved" ? "Approved" : edit.status === "rejected" ? "Declined" : "Pending";
+        item.editNote = edit.admin_note || "";
+      });
+    }
     businesses.splice(0, businesses.length, ...mapped);
     refreshAll();
     if (typeof renderMode === "function") renderMode();
@@ -435,19 +464,124 @@
     if (!listing || listing.publicationStatus !== "approved") return toast("This listing is not approved.");
     if (!confirm("Send the approval email to this listing owner's account email?")) return;
     const { error } = await db.functions.invoke("send-listing-approved-email", { body:{ listingId:listing.dbId } });
-    if (error) return showError(error, "Could not send the approval email.");
+    if (error) return toast(await functionErrorMessage(error, "Could not send the approval email."));
     toast("Approval email sent to the listing owner.");
   };
+  submitBusinessEdit = async function (event, id) {
+    event.preventDefault();
+    const listing = businesses.find(item => String(item.id) === String(id));
+    if (!user || !listing || !listing.mine || !listing.dbId) return toast("Only the listing owner can request edits.");
+    if (listing.pendingEdit) return toast("This listing already has an edit awaiting admin approval.");
+    const form = new FormData(event.target);
+    const licenseFile = form.get("license");
+    if (!licenseFile || !licenseFile.size) return toast("Attach the business licence or registration.");
+    if (!/\\.(pdf|jpe?g|png)$/i.test(licenseFile.name) || licenseFile.size > 5 * 1024 * 1024) return toast("Use a PDF, JPG or PNG file up to 5 MB.");
+    const photoInput = event.target.elements.photos;
+    const photoFiles = selectedBusinessPhotos(photoInput);
+    if (photoFiles.length === 1 || photoFiles.length > 8) return toast("Upload 2–8 photos to replace the current business photos.");
+    if (photoFiles.some(file => !/\\.(jpe?g|png|webp)$/i.test(file.name) || file.size > 5 * 1024 * 1024)) return toast("Use JPG, PNG or WebP photos up to 5 MB each.");
+    const revenue = Number(form.get("revenue")), profit = Number(form.get("profit")), price = Number(form.get("price"));
+    if (!Number.isFinite(revenue) || revenue <= 0 || !Number.isFinite(profit) || !Number.isFinite(price) || price <= 0) return toast("Check the revenue, profit, and asking price.");
+    const employeeInput = String(form.get("employees") || "").trim();
+    const changes = {
+      name:String(form.get("name") || "").trim(),
+      industry:String(form.get("industry") || "").trim(),
+      location:String(form.get("location") || "").trim(),
+      area:String(form.get("area") || "").trim(),
+      revenue, profit, price,
+      age:Number(form.get("age")) || 0,
+      employees:employeeInput ? Number(employeeInput) : "N/A",
+      desc:String(form.get("desc") || "").trim()
+    };
+    const requestId = crypto.randomUUID();
+    const basePath = `${user.id}/${listing.dbId}/edit-requests/${requestId}`;
+    const uploadedPaths = [];
+    const storage = db.storage.from("seller-submissions");
+    const licensePath = `${basePath}/license-${safeName(licenseFile.name)}`;
+    const { error: licenseError } = await storage.upload(licensePath, licenseFile, { contentType:licenseFile.type || undefined, upsert:false });
+    if (licenseError) return showError(licenseError, "Could not upload the business licence.");
+    uploadedPaths.push(licensePath);
+    const photoFilesForRequest = [];
+    for (let i = 0; i < photoFiles.length; i++) {
+      const photo = photoFiles[i];
+      const photoPath = `${basePath}/photo-${i + 1}-${safeName(photo.name)}`;
+      const { error } = await storage.upload(photoPath, photo, { contentType:photo.type || undefined, upsert:false });
+      if (error) {
+        await storage.remove(uploadedPaths);
+        return showError(error, "Could not upload the replacement photos.");
+      }
+      uploadedPaths.push(photoPath);
+      photoFilesForRequest.push({ storage_path:photoPath, original_name:photo.name });
+    }
+    const { error: requestError } = await db.from("business_listing_edit_requests").insert({
+      listing_id:listing.dbId,
+      owner_id:user.id,
+      proposed_changes:changes,
+      license_storage_path:licensePath,
+      license_original_name:licenseFile.name,
+      photo_files:photoFilesForRequest
+    });
+    if (requestError) {
+      await storage.remove(uploadedPaths);
+      if (requestError.code === "23505") return toast("This listing already has an edit awaiting admin approval.");
+      return showError(requestError, "Could not submit changes for admin approval.");
+    }
+    try {
+      await refreshListings();
+    } catch (error) {
+      console.warn("Edit request saved; refresh failed.", error);
+    }
+    closeModal();
+    toast("Changes submitted for admin approval.");
+  };
+
   adminEditQueue = async function () {
     if (!admin) return toast("Administrator access is required.");
-    const pending = businesses.filter(b => b.publicationStatus === "pending");
-    const approved = businesses.filter(b => b.publicationStatus === "approved").slice(0, 10);
-    const pendingCards = pending.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><p>Asking ${rm(b.price)} · Revenue ${rm(b.revenue)} · Profit ${rm(b.profit)}</p><div style="display:flex;gap:8px;flex-wrap:wrap">${(b.listingFiles || []).map(file => `<button class="btn small" onclick="openSupabaseListingFile('${escapeHtml(file.storage_path)}')">Review ${file.file_kind === "photo" ? "photo" : "document"}</button>`).join("")}</div><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" onclick="approveBusinessListing('${b.id}')">Approve listing</button><button class="btn" onclick="rejectBusinessListing('${b.id}')">Decline</button></div></div>`).join("");
-    const approvedCards = approved.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.listingCode || b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><button class="btn small" style="margin-top:10px" onclick="sendApprovalEmailForListing('${escapeHtml(b.dbId)}')">Send approval email</button></div>`).join("");
-    const body = (pendingCards || "<p>No listing submissions are waiting for review.</p>") +
-      (approvedCards ? `<h3 style="margin-top:22px">Recently approved · resend email</h3>${approvedCards}` : "");
-    setModal("Business approvals", body);
+    const { data: requests, error } = await db.from("business_listing_edit_requests")
+      .select("id,listing_id,owner_id,proposed_changes,license_storage_path,license_original_name,photo_files,created_at")
+      .eq("status", "pending")
+      .order("created_at", { ascending:true });
+    if (error) return showError(error, "Could not load business edit requests.");
+    const cards = await Promise.all((requests || []).map(async request => {
+      const listing = businesses.find(item => item.dbId === request.listing_id);
+      const changes = request.proposed_changes || {};
+      const { data: licenseLink } = await db.storage.from("seller-submissions").createSignedUrl(request.license_storage_path, 300);
+      const licenseHtml = licenseLink?.signedUrl
+        ? `<a href="${escapeHtml(licenseLink.signedUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(request.license_original_name)}</a>`
+        : escapeHtml(request.license_original_name);
+      const photos = await Promise.all((request.photo_files || []).map(async photo => {
+        const { data } = await db.storage.from("seller-submissions").createSignedUrl(photo.storage_path, 300);
+        return data?.signedUrl ? `<img src="${escapeHtml(data.signedUrl)}" alt="Proposed business photo" style="width:90px;height:65px;object-fit:cover;border-radius:6px">` : "";
+      }));
+      const listingLabel = listing?.listingCode || request.listing_id;
+      return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${new Date(request.created_at).toLocaleString()}</span></div><p><b>Proposed changes</b><br>Name: ${escapeHtml(changes.name)} · ${escapeHtml(changes.industry)}<br>Location: ${escapeHtml(changes.area)}, ${escapeHtml(changes.location)}<br>Asking price: ${rm(changes.price)} · Revenue: ${rm(changes.revenue)} · Profit: ${rm(changes.profit)}<br>Years operating: ${escapeHtml(changes.age)} · Employees: ${escapeHtml(changes.employees)}<br>Business licence: ${licenseHtml}<br>Description: ${escapeHtml(changes.desc)}</p>${photos.some(Boolean) ? `<div style="display:flex;gap:8px;margin-bottom:10px">${photos.join("")}</div>` : ""}<div style="display:flex;gap:8px"><button class="btn primary" onclick="approveBusinessEditRequest('${escapeHtml(request.id)}')">Approve</button><button class="btn" onclick="rejectBusinessEditRequest('${escapeHtml(request.id)}')">Decline</button></div></div>`;
+    }));
+    setModal("Business edit approvals", cards.join("") || "<p>No business edits are waiting for review.</p>");
   };
+
+  window.approveBusinessEditRequest = async function (requestId) {
+    if (!admin) return toast("Administrator access is required.");
+    const { error } = await db.rpc("review_business_listing_edit", {
+      p_request_id:requestId, p_action:"approve", p_admin_note:""
+    });
+    if (error) return showError(error, "Could not approve this edit request.");
+    try { await refreshListings(); } catch (refreshError) { console.warn("Edit approved; listing refresh failed.", refreshError); }
+    toast("Edit request approved and listing updated.");
+    await adminEditQueue();
+  };
+
+  window.rejectBusinessEditRequest = async function (requestId) {
+    if (!admin) return toast("Administrator access is required.");
+    if (!confirm("Decline this business edit request?")) return;
+    const { error } = await db.rpc("review_business_listing_edit", {
+      p_request_id:requestId, p_action:"reject", p_admin_note:""
+    });
+    if (error) return showError(error, "Could not decline this edit request.");
+    try { await refreshListings(); } catch (refreshError) { console.warn("Edit declined; listing refresh failed.", refreshError); }
+    toast("Edit request declined.");
+    await adminEditQueue();
+  };
+
 
   window.openSupabaseListingFile = async function (path) {
     const { data, error } = await db.storage.from("seller-submissions").createSignedUrl(path, 300);
@@ -463,7 +597,7 @@
     await refreshListings();
     if (emailError) {
       console.warn("Listing approved, but the approval email could not be sent.", emailError);
-      toast("Listing approved. The in-app notification is ready, but the email service still needs setup.");
+      toast(`Listing approved, but email failed: ${await functionErrorMessage(emailError, "please try again.")}`);
       return;
     }
     toast("Listing approved and the owner was emailed.");
