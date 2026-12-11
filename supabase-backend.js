@@ -287,6 +287,46 @@
     setModal("My Interests", cards || '<p style="color:var(--muted)">Listings you save or contact will appear here.</p>');
   };
 
+  const _editBusinessBaseWithCurrentFiles = editBusiness;
+  async function renderExistingBusinessFiles(listing, box) {
+    const docs = (listing.listingFiles || []).filter(file => file.file_kind === "business_document");
+    const photos = listing.businessPhotos || [];
+    const [docLinks] = await Promise.all([
+      Promise.all(docs.map(async file => {
+        const { data } = await db.storage.from("seller-submissions").createSignedUrl(file.storage_path, 300);
+        const label = file.document_kind === "biz_reg" ? "Business registration" : file.document_kind === "biz_fin" ? "Financial document" : "Business document";
+        const link = data?.signedUrl
+          ? `<a href="${escapeHtml(data.signedUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(file.original_name)}</a>`
+          : escapeHtml(file.original_name);
+        return `<li><b>${label}:</b> ${link}</li>`;
+      }))
+    ]);
+    if (!document.body.contains(box)) return;
+    box.innerHTML = docs.length || photos.length
+      ? `<div style="font-size:13px"><b>Registered documents</b><ul style="margin:5px 0 10px;padding-left:20px">${docLinks.join("") || "<li>No registered documents</li>"}</ul>${photos.length ? `<b>Registered photos</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${photos.map(photo => `<a href="${escapeHtml(photo.url)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(photo.url)}" alt="${escapeHtml(photo.name)}" style="width:88px;height:66px;object-fit:cover;border-radius:6px"></a>`).join("")}</div>` : ""}</div>`
+      : "No files are currently on record for this listing.";
+  }
+  editBusiness = function (id) {
+    const listing = businesses.find(item => String(item.id) === String(id));
+    const result = _editBusinessBaseWithCurrentFiles(id);
+    const box = document.getElementById("existingBusinessFiles");
+    if (listing && box && listing.dbId && !listing.pendingEdit) {
+      box.textContent = "Loading your current files…";
+      renderExistingBusinessFiles(listing, box).catch(error => {
+        console.warn("Could not load the current business files.", error);
+        if (document.body.contains(box)) box.textContent = "Could not load the current files. Please try again.";
+      });
+    }
+    return result;
+  };
+  window.showEditPendingStatus = function (id) {
+    const listing = businesses.find(item => String(item.id) === String(id));
+    const request = listing?.pendingEdit;
+    if (!request) return toast("No pending edit request was found for this listing.");
+    const submitted = request.submittedAt ? new Date(request.submittedAt).toLocaleString() : "Recently";
+    setModal("Edit request pending", `<p>Your edit request was submitted on <b>${escapeHtml(submitted)}</b>.</p><p>The current listing remains public while an admin reviews the changes. We’ll email you when a decision is made.</p>`);
+  };
+
   const _renderNav = renderNav;
   renderNav = function () {
     _renderNav();
@@ -524,8 +564,10 @@
     if (listing.pendingEdit) return toast("This listing already has an edit awaiting admin approval.");
     const form = new FormData(event.target);
     const licenseFile = form.get("license");
-    if (!licenseFile || !licenseFile.size) return toast("Attach the business licence or registration.");
-    if (!/\.(pdf|jpe?g|png|webp)$/i.test(licenseFile.name) || licenseFile.size > 5 * 1024 * 1024) return toast("Use a PDF, JPG, PNG or WebP file up to 5 MB.");
+    const hasLicense = !!(licenseFile && licenseFile.size);
+    if (hasLicense && (!/\.(pdf|jpe?g|png|webp)$/i.test(licenseFile.name) || licenseFile.size > 5 * 1024 * 1024)) {
+      return toast("Use a PDF, JPG, PNG or WebP file up to 5 MB.");
+    }
     const photoInput = event.target.elements.photos;
     const photoFiles = selectedBusinessPhotos(photoInput);
     if (photoFiles.length === 1 || photoFiles.length > 8) return toast("Upload 2–8 photos to replace the current business photos.");
@@ -547,10 +589,13 @@
     const basePath = `${user.id}/${listing.dbId}/edit-requests/${requestId}`;
     const uploadedPaths = [];
     const storage = db.storage.from("seller-submissions");
-    const licensePath = `${basePath}/license-${safeName(licenseFile.name)}`;
-    const { error: licenseError } = await storage.upload(licensePath, licenseFile, { contentType:licenseFile.type || undefined, upsert:false });
-    if (licenseError) return showError(licenseError, "Could not upload the business licence.");
-    uploadedPaths.push(licensePath);
+    let licensePath = null;
+    if (hasLicense) {
+      licensePath = `${basePath}/license-${safeName(licenseFile.name)}`;
+      const { error: licenseError } = await storage.upload(licensePath, licenseFile, { contentType:licenseFile.type || undefined, upsert:false });
+      if (licenseError) return showError(licenseError, "Could not upload the replacement business registration.");
+      uploadedPaths.push(licensePath);
+    }
     const photoFilesForRequest = [];
     for (let i = 0; i < photoFiles.length; i++) {
       const photo = photoFiles[i];
@@ -568,7 +613,7 @@
       owner_id:user.id,
       proposed_changes:changes,
       license_storage_path:licensePath,
-      license_original_name:licenseFile.name,
+      license_original_name:hasLicense ? licenseFile.name : null,
       photo_files:photoFilesForRequest
     });
     if (requestError) {
@@ -587,6 +632,8 @@
 
   adminEditQueue = async function () {
     if (!admin) return toast("Administrator access is required.");
+    try { await refreshListings(); }
+    catch (error) { return showError(error, "Could not refresh listings and their current files."); }
     const { data: requests, error } = await db.from("business_listing_edit_requests")
       .select("id,listing_id,owner_id,proposed_changes,license_storage_path,license_original_name,photo_files,created_at")
       .eq("status", "pending")
@@ -603,16 +650,30 @@
     const cards = await Promise.all((requests || []).map(async request => {
       const listing = businesses.find(item => item.dbId === request.listing_id);
       const changes = request.proposed_changes || {};
-      const { data: licenseLink } = await db.storage.from("seller-submissions").createSignedUrl(request.license_storage_path, 300);
+      const { data: licenseLink } = request.license_storage_path
+        ? await db.storage.from("seller-submissions").createSignedUrl(request.license_storage_path, 300)
+        : { data:null };
       const licenseHtml = licenseLink?.signedUrl
         ? `<a href="${escapeHtml(licenseLink.signedUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(request.license_original_name)}</a>`
-        : escapeHtml(request.license_original_name);
+        : "No replacement registration document attached; the current documents will stay on record.";
+      const registeredDocs = (listing?.listingFiles || []).filter(file => file.file_kind === "business_document");
+      const registeredDocLinks = await Promise.all(registeredDocs.map(async file => {
+        const { data } = await db.storage.from("seller-submissions").createSignedUrl(file.storage_path, 300);
+        const label = file.document_kind === "biz_reg" ? "Business registration" : file.document_kind === "biz_fin" ? "Financial document" : "Business document";
+        const link = data?.signedUrl
+          ? `<a href="${escapeHtml(data.signedUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(file.original_name)}</a>`
+          : escapeHtml(file.original_name);
+        return `<li><b>${label}:</b> ${link}</li>`;
+      }));
+      const registeredPhotos = (listing?.businessPhotos || []).map(photo =>
+        `<img src="${escapeHtml(photo.url)}" alt="Current registered business photo" style="width:90px;height:65px;object-fit:cover;border-radius:6px">`
+      );
       const photos = await Promise.all((request.photo_files || []).map(async photo => {
         const { data } = await db.storage.from("seller-submissions").createSignedUrl(photo.storage_path, 300);
         return data?.signedUrl ? `<img src="${escapeHtml(data.signedUrl)}" alt="Proposed business photo" style="width:90px;height:65px;object-fit:cover;border-radius:6px">` : "";
       }));
       const listingLabel = listing?.listingCode || request.listing_id;
-      return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${new Date(request.created_at).toLocaleString()}</span></div><p><b>Proposed changes</b><br>Name: ${escapeHtml(changes.name)} · ${escapeHtml(changes.industry)}<br>Location: ${escapeHtml(changes.area)}, ${escapeHtml(changes.location)}<br>Asking price: ${rm(changes.price)} · Revenue: ${rm(changes.revenue)} · Profit: ${rm(changes.profit)}<br>Years operating: ${escapeHtml(changes.age)} · Employees: ${escapeHtml(changes.employees)}<br>Business licence: ${licenseHtml}<br>Description: ${escapeHtml(changes.desc)}</p>${photos.some(Boolean) ? `<div style="display:flex;gap:8px;margin-bottom:10px">${photos.join("")}</div>` : ""}<div style="display:flex;gap:8px"><button class="btn primary" onclick="approveBusinessEditRequest('${escapeHtml(request.id)}')">Approve</button><button class="btn" onclick="rejectBusinessEditRequest('${escapeHtml(request.id)}')">Decline</button></div></div>`;
+      return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${new Date(request.created_at).toLocaleString()}</span></div><p><b>Proposed changes</b><br>Name: ${escapeHtml(changes.name)} · ${escapeHtml(changes.industry)}<br>Location: ${escapeHtml(changes.area)}, ${escapeHtml(changes.location)}<br>Asking price: ${rm(changes.price)} · Revenue: ${rm(changes.revenue)} · Profit: ${rm(changes.profit)}<br>Years operating: ${escapeHtml(changes.age)} · Employees: ${escapeHtml(changes.employees)}<br>Current registered documents: ${registeredDocLinks.length ? `<ul style="margin:5px 0;padding-left:20px">${registeredDocLinks.join("")}</ul>` : "None on file."}<br>Proposed registration replacement: ${licenseHtml}<br>Description: ${escapeHtml(changes.desc)}</p>${registeredPhotos.length ? `<div style="margin-bottom:10px"><b>Current registered photos</b><div style="display:flex;gap:8px;margin-top:6px">${registeredPhotos.join("")}</div></div>` : ""}${photos.some(Boolean) ? `<div style="margin-bottom:10px"><b>Proposed replacement photos</b><div style="display:flex;gap:8px;margin-top:6px">${photos.join("")}</div></div>` : ""}<div style="display:flex;gap:8px"><button class="btn primary" onclick="approveBusinessEditRequest('${escapeHtml(request.id)}')">Approve</button><button class="btn" onclick="rejectBusinessEditRequest('${escapeHtml(request.id)}')">Decline</button></div></div>`;
     }));
     const resendCards = (recentlyReviewed || []).map(request => {
       const listing = businesses.find(item => item.dbId === request.listing_id);
