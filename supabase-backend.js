@@ -592,12 +592,12 @@
       .eq("status", "pending")
       .order("created_at", { ascending:true });
     if (error) return showError(error, "Could not load business edit requests.");
-    const { data: recentlyApproved, error: recentError } = await db.from("business_listing_edit_requests")
-      .select("id,listing_id,created_at")
-      .eq("status", "approved")
+    const { data: recentlyReviewed, error: recentError } = await db.from("business_listing_edit_requests")
+      .select("id,listing_id,created_at,status")
+      .in("status", ["approved","rejected"])
       .order("reviewed_at", { ascending:false })
       .limit(10);
-    if (recentError) console.warn("Could not load recently approved edit requests.", recentError);
+    if (recentError) console.warn("Could not load recently reviewed edit requests.", recentError);
     window.adminReviewCounts.edits = (requests || []).length;
     window.updateAdminReviewCountBadges?.();
     const cards = await Promise.all((requests || []).map(async request => {
@@ -614,22 +614,26 @@
       const listingLabel = listing?.listingCode || request.listing_id;
       return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${new Date(request.created_at).toLocaleString()}</span></div><p><b>Proposed changes</b><br>Name: ${escapeHtml(changes.name)} · ${escapeHtml(changes.industry)}<br>Location: ${escapeHtml(changes.area)}, ${escapeHtml(changes.location)}<br>Asking price: ${rm(changes.price)} · Revenue: ${rm(changes.revenue)} · Profit: ${rm(changes.profit)}<br>Years operating: ${escapeHtml(changes.age)} · Employees: ${escapeHtml(changes.employees)}<br>Business licence: ${licenseHtml}<br>Description: ${escapeHtml(changes.desc)}</p>${photos.some(Boolean) ? `<div style="display:flex;gap:8px;margin-bottom:10px">${photos.join("")}</div>` : ""}<div style="display:flex;gap:8px"><button class="btn primary" onclick="approveBusinessEditRequest('${escapeHtml(request.id)}')">Approve</button><button class="btn" onclick="rejectBusinessEditRequest('${escapeHtml(request.id)}')">Decline</button></div></div>`;
     }));
-    const resendCards = (recentlyApproved || []).map(request => {
+    const resendCards = (recentlyReviewed || []).map(request => {
       const listing = businesses.find(item => item.dbId === request.listing_id);
       const listingLabel = listing?.listingCode || request.listing_id;
-      return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${new Date(request.created_at).toLocaleString()}</span></div><button class="btn small" style="margin-top:10px" onclick="resendBusinessEditApprovalEmail('${escapeHtml(request.id)}')">Send approval email</button></div>`;
+      const declined = request.status === "rejected";
+      const decisionLabel = declined ? "Declined" : "Approved";
+      const actionLabel = declined ? "Send decline email" : "Send approval email";
+      return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${decisionLabel} · ${new Date(request.created_at).toLocaleString()}</span></div><button class="btn small" style="margin-top:10px" onclick="resendBusinessEditDecisionEmail('${escapeHtml(request.id)}','${request.status}')">${actionLabel}</button></div>`;
     });
     const body = (cards.join("") || "<p>No business edits are waiting for review.</p>") +
-      (resendCards.length ? `<h3 style="margin-top:22px">Recently approved · resend email</h3>${resendCards.join("")}` : "");
+      (resendCards.length ? `<h3 style="margin-top:22px">Recently reviewed · resend email</h3>${resendCards.join("")}` : "");
     setModal("Business edit approvals", body);
   };
 
-  window.resendBusinessEditApprovalEmail = async function (requestId) {
+  window.resendBusinessEditDecisionEmail = async function (requestId, action) {
     if (!admin) return toast("Administrator access is required.");
-    const { error } = await db.functions.invoke("send-business-edit-approved-email", { body:{ requestId } });
-    if (error) return toast(await functionErrorMessage(error, "Could not send the approval email."));
-    toast("Approval email sent to the listing owner.");
+    const { error } = await db.functions.invoke("send-business-edit-approved-email", { body:{ requestId, action } });
+    if (error) return toast(await functionErrorMessage(error, "Could not send the email."));
+    toast(action === "rejected" ? "Decline email sent to the listing owner." : "Approval email sent to the listing owner.");
   };
+  window.resendBusinessEditApprovalEmail = requestId => window.resendBusinessEditDecisionEmail(requestId, "approved");
 
   window.approveBusinessEditRequest = async function (requestId) {
     if (!admin) return toast("Administrator access is required.");
@@ -654,9 +658,14 @@
       p_request_id:requestId, p_action:"reject", p_admin_note:""
     });
     if (error) return showError(error, "Could not decline this edit request.");
+    const { error: emailError } = await db.functions.invoke("send-business-edit-approved-email", { body:{ requestId, action:"rejected" } });
     try { await refreshListings(); } catch (refreshError) { console.warn("Edit declined; listing refresh failed.", refreshError); }
-    toast("Edit request declined.");
     await adminEditQueue();
+    if (emailError) {
+      console.warn("Edit declined, but the owner email could not be sent.", emailError);
+      return toast(`Edit request declined, but email failed: ${await functionErrorMessage(emailError, "please retry.")}`);
+    }
+    toast("Edit request declined and the owner was emailed.");
   };
 
 
