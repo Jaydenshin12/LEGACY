@@ -345,7 +345,7 @@
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review admin-dashboard-link" onclick="adminDashboard()">Admin overview</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings ' + reviewCountBadge("listings") + '</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
-    if (user) {
+    if (user && !admin) {
       const unreadCount = approvalNotifications.filter(item => !item.read_at).length;
       const badge = unreadCount ? ` <span style="background:#d94c63;color:#fff;border-radius:99px;padding:1px 7px;font-size:11px;margin-left:3px">${unreadCount}</span>` : "";
       document.getElementById("navAuth").insertAdjacentHTML("afterbegin", `<button class="btn small" onclick="openApprovalNotifications()">Notifications${badge}</button>`);
