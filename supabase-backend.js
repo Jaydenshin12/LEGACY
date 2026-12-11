@@ -449,28 +449,58 @@
       count("business_listing_edit_requests","status","pending"),
       count("business_listing_edit_requests","status","approved"),
       count("business_listing_edit_requests","status","rejected"),
-      db.from("buyer_inquiries").select("id", { count:"exact", head:true })
+      db.from("buyer_inquiries").select("id", { count:"exact", head:true }),
+      db.from("email_delivery_logs").select("id,listing_id,edit_request_id,listing_code,email_type,recipient,status,error_message,created_at,updated_at").order("created_at", { ascending:false }).limit(20)
     ]);
     const failed = results.find(result => result.error);
     if (failed) return showError(failed.error, "Could not load the admin overview.");
-    const [pendingListings, approvedListings, rejectedListings, pendingEdits, approvedEdits, rejectedEdits, inquiries] = results.map(result => result.count || 0);
-    const tile = (label, value, color) => `<div style="border:1px solid var(--line);border-radius:12px;padding:16px;background:#fff"><div style="color:var(--muted);font-size:13px">${label}</div><strong style="display:block;font-size:28px;color:${color};margin-top:4px">${value}</strong></div>`;
-    setModal("Admin overview", `
-      <p style="color:var(--muted);margin:0 0 18px">A snapshot of submitted listings, seller edit requests, and buyer inquiries.</p>
-      <h3 style="margin:0 0 10px">Listings</h3>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px">
-        ${tile("Waiting for review",pendingListings,"#b98227")}${tile("Approved",approvedListings,"#16845b")}${tile("Declined",rejectedListings,"#bd4454")}
-      </div>
-      <div style="margin-bottom:22px"><button class="btn primary" onclick="adminListingQueue()">Open listing reviews (${pendingListings})</button></div>
-      <h3 style="margin:0 0 10px">Seller edit requests</h3>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px">
-        ${tile("Waiting for review",pendingEdits,"#b98227")}${tile("Approved",approvedEdits,"#16845b")}${tile("Declined",rejectedEdits,"#bd4454")}
-      </div>
-      <div style="margin-bottom:22px"><button class="btn primary" onclick="adminEditQueue()">Open edit reviews (${pendingEdits})</button></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px">
-        <div><h3 style="margin:0 0 4px">Buyer inquiries</h3><span style="color:var(--muted);font-size:13px">${inquiries} total received</span></div>
-        <button class="btn" onclick="adminInquiries()">Open inquiries</button>
-      </div>`);
+    const [pendingListings, approvedListings, rejectedListings, pendingEdits, approvedEdits, rejectedEdits, inquiries] = results.slice(0,7).map(result => result.count || 0);
+    const emailLogs = results[7].data || [];
+    const tile = (label, value, color) => '<div style="border:1px solid var(--line);border-radius:12px;padding:16px;background:#fff"><div style="color:var(--muted);font-size:13px">' + label + '</div><strong style="display:block;font-size:28px;color:' + color + ';margin-top:4px">' + value + '</strong></div>';
+    const emailRows = emailLogs.map(row => {
+      const label = row.email_type === "listing_approved" ? "Listing approved" : row.email_type === "edit_rejected" ? "Edit declined" : "Edit approved";
+      const status = row.status === "accepted" ? "Accepted by Resend" : row.status === "failed" ? "Failed" : "Sending";
+      const color = row.status === "accepted" ? "#16845b" : row.status === "failed" ? "#bd4454" : "#b98227";
+      const date = new Date(row.status === "sending" ? row.created_at : (row.updated_at || row.created_at)).toLocaleString();
+      const error = row.status === "failed" ? '<p style="margin:7px 0 0;color:#a33142;font-size:13px">' + escapeHtml(row.error_message || "No error details recorded.") + '</p>' : "";
+      const retry = row.status === "failed" ? '<button class="btn small" style="margin-top:9px" onclick="retryEmailDelivery(\'' + escapeHtml(row.id) + '\')">Retry email</button>' : "";
+      return '<article style="border:1px solid var(--line);border-radius:10px;padding:13px 15px;margin-bottom:9px"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><strong>' + escapeHtml(label + " · " + (row.listing_code || "Listing")) + '</strong><span style="color:' + color + ';font-weight:700">' + escapeHtml(status) + '</span></div><div style="margin-top:5px;color:var(--muted);font-size:13px">' + escapeHtml(row.recipient || "No recipient email") + ' · ' + escapeHtml(date) + '</div>' + error + retry + '</article>';
+    }).join("");
+    const content = [
+      '<p style="color:var(--muted);margin:0 0 18px">A snapshot of submitted listings, seller edit requests, and buyer inquiries.</p>',
+      '<h3 style="margin:0 0 10px">Listings</h3>',
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px">',
+      tile("Waiting for review",pendingListings,"#b98227"),tile("Approved",approvedListings,"#16845b"),tile("Declined",rejectedListings,"#bd4454"),
+      '</div><div style="margin-bottom:22px"><button class="btn primary" onclick="adminListingQueue()">Open listing reviews (' + pendingListings + ')</button></div>',
+      '<h3 style="margin:0 0 10px">Seller edit requests</h3>',
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px">',
+      tile("Waiting for review",pendingEdits,"#b98227"),tile("Approved",approvedEdits,"#16845b"),tile("Declined",rejectedEdits,"#bd4454"),
+      '</div><div style="margin-bottom:22px"><button class="btn primary" onclick="adminEditQueue()">Open edit reviews (' + pendingEdits + ')</button></div>',
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px"><div><h3 style="margin:0 0 4px">Buyer inquiries</h3><span style="color:var(--muted);font-size:13px">' + inquiries + ' total received</span></div><button class="btn" onclick="adminInquiries()">Open inquiries</button></div>',
+      '<section style="border-top:1px solid var(--line);margin-top:20px;padding-top:17px"><h3 style="margin:0 0 5px">Recent email attempts</h3><p style="margin:0 0 12px;color:var(--muted);font-size:13px">“Accepted by Resend” means the provider accepted the request; it does not confirm inbox delivery.</p>',
+      emailRows || '<p style="color:var(--muted)">No email attempts have been recorded yet.</p>',
+      '</section>'
+    ].join("");
+    setModal("Admin overview", content);
+  };
+
+  window.retryEmailDelivery = async function (logId) {
+    if (!admin) return toast("Administrator access is required.");
+    const { data: row, error } = await db.from("email_delivery_logs")
+      .select("id,listing_id,edit_request_id,email_type,status").eq("id", logId).maybeSingle();
+    if (error) return showError(error, "Could not load the email attempt.");
+    if (!row || row.status !== "failed") return toast("Only failed email attempts can be retried.");
+    let result;
+    if (row.email_type === "listing_approved") {
+      result = await db.functions.invoke("send-listing-approved-email", { body:{ listingId:row.listing_id } });
+    } else {
+      result = await db.functions.invoke("send-business-edit-approved-email", {
+        body:{ requestId:row.edit_request_id, action:row.email_type === "edit_rejected" ? "rejected" : "approved" }
+      });
+    }
+    await adminDashboard();
+    if (result.error) return toast(await functionErrorMessage(result.error, "The email retry failed. See the attempt history for details."));
+    toast("Resend accepted the email request. Check the attempt history for its status.");
   };
 
   adminInquiries = async function () {
