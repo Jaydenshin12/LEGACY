@@ -56,20 +56,16 @@ Deno.serve(async request => {
     const adminClient = createClient(supabaseUrl, serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    const [{ data: listing, error: listingError }, { data: notification, error: notificationError }] = await Promise.all([
-      adminClient.from("business_listings")
-        .select("id,owner_id,listing_code,industry,area,state,publication_status")
-        .eq("id", listingId).maybeSingle(),
-      adminClient.from("user_notifications")
-        .select("id")
-        .eq("listing_id", listingId)
-        .eq("notification_type", "listing_approved")
-        .order("created_at", { ascending: false })
-        .limit(1).maybeSingle(),
-    ]);
-    if (listingError || !listing) return reply(404, { error: "The approved listing could not be found." });
+    const adminClient = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data: listing, error: listingError } = await adminClient.from("business_listings")
+      .select("id,owner_id,listing_code,industry,area,state,publication_status")
+      .eq("id", listingId).maybeSingle();
+    if (listingError) {
+      console.error("Approved listing lookup failed.", listingError.code || "unknown");
+      return reply(500, { error: "Could not look up the listing. Please retry or contact support." });
+    }
+    if (!listing) return reply(404, { error: "No listing matched this request. Refresh the admin page and retry." });
     if (listing.publication_status !== "approved") return reply(409, { error: "This listing has not been approved." });
-    if (notificationError || !notification) return reply(409, { error: "The approval notification could not be found." });
 
     const { data: ownerResult, error: ownerError } = await adminClient.auth.admin.getUserById(listing.owner_id);
     const recipient = ownerResult?.user?.email;
@@ -87,7 +83,7 @@ Deno.serve(async request => {
       headers: {
         Authorization: `Bearer ${resendKey}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": `listing-approved/${notification.id}`,
+        "Idempotency-Key": `listing-approved/${listing.id}`,
       },
       body: JSON.stringify({
         from: "ThankYouNext <notifications@thankyounext.my>",
