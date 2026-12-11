@@ -342,6 +342,7 @@
   const _renderNav = renderNav;
   renderNav = function () {
     _renderNav();
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review admin-dashboard-link" onclick="adminDashboard()">Admin overview</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings ' + reviewCountBadge("listings") + '</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
     if (user) {
@@ -436,6 +437,40 @@
     const { error } = await db.from("buyer_inquiries").insert({ listing_id:listing?.dbId || null, sender_id:user.id, message });
     if (error) return showError(error, "Your inquiry could not be sent.");
     setModal("Inquiry sent", '<div class="ok"><div class="tick">✓</div><h2>Thank you</h2><p style="color:var(--muted)">Your inquiry has been sent securely.</p></div><button class="btn primary" style="width:100%" onclick="closeModal()">Done</button>');
+  };
+
+  adminDashboard = async function () {
+    if (!admin) return toast("Administrator access is required.");
+    const count = (table, column, value) => db.from(table).select("id", { count:"exact", head:true }).eq(column, value);
+    const results = await Promise.all([
+      count("business_listings","publication_status","pending"),
+      count("business_listings","publication_status","approved"),
+      count("business_listings","publication_status","rejected"),
+      count("business_listing_edit_requests","status","pending"),
+      count("business_listing_edit_requests","status","approved"),
+      count("business_listing_edit_requests","status","rejected"),
+      db.from("buyer_inquiries").select("id", { count:"exact", head:true })
+    ]);
+    const failed = results.find(result => result.error);
+    if (failed) return showError(failed.error, "Could not load the admin overview.");
+    const [pendingListings, approvedListings, rejectedListings, pendingEdits, approvedEdits, rejectedEdits, inquiries] = results.map(result => result.count || 0);
+    const tile = (label, value, color) => `<div style="border:1px solid var(--line);border-radius:12px;padding:16px;background:#fff"><div style="color:var(--muted);font-size:13px">${label}</div><strong style="display:block;font-size:28px;color:${color};margin-top:4px">${value}</strong></div>`;
+    setModal("Admin overview", `
+      <p style="color:var(--muted);margin:0 0 18px">A snapshot of submitted listings, seller edit requests, and buyer inquiries.</p>
+      <h3 style="margin:0 0 10px">Listings</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px">
+        ${tile("Waiting for review",pendingListings,"#b98227")}${tile("Approved",approvedListings,"#16845b")}${tile("Declined",rejectedListings,"#bd4454")}
+      </div>
+      <div style="margin-bottom:22px"><button class="btn primary" onclick="adminListingQueue()">Open listing reviews (${pendingListings})</button></div>
+      <h3 style="margin:0 0 10px">Seller edit requests</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px">
+        ${tile("Waiting for review",pendingEdits,"#b98227")}${tile("Approved",approvedEdits,"#16845b")}${tile("Declined",rejectedEdits,"#bd4454")}
+      </div>
+      <div style="margin-bottom:22px"><button class="btn primary" onclick="adminEditQueue()">Open edit reviews (${pendingEdits})</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px">
+        <div><h3 style="margin:0 0 4px">Buyer inquiries</h3><span style="color:var(--muted);font-size:13px">${inquiries} total received</span></div>
+        <button class="btn" onclick="adminInquiries()">Open inquiries</button>
+      </div>`);
   };
 
   adminInquiries = async function () {
