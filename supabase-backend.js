@@ -429,11 +429,24 @@
     const [label,color] = scoreLabel(valuation.score || 0);
     setModal("Submitted for admin approval", `<div class="ok"><div class="tick">✓</div><h2>Your listing is under review</h2><p style="color:var(--muted)">The confidential business name and files are private. The listing will appear to buyers after an administrator approves it.</p></div><div class="sumbox"><div><span>Readiness score</span><b style="color:${color}">${valuation.score || 0}/100 · ${label}</b></div><div><span>Estimated value</span><b>${rm(valuation.low || 0)} – ${rm(valuation.high || 0)}</b></div><div><span>Asking price</span><b>${rm(askingPrice)}</b></div></div><button class="btn primary" style="width:100%" onclick="closeModal();Promise.resolve(window._listingRefreshPromise).then(()=>openMyListings())">View my listings</button>`);
   };
+  window.sendApprovalEmailForListing = async function (listingId) {
+    if (!admin) return toast("Administrator access is required.");
+    const listing = businesses.find(item => String(item.dbId) === String(listingId));
+    if (!listing || listing.publicationStatus !== "approved") return toast("This listing is not approved.");
+    if (!confirm("Send the approval email to this listing owner's account email?")) return;
+    const { error } = await db.functions.invoke("send-listing-approved-email", { body:{ listingId:listing.dbId } });
+    if (error) return showError(error, "Could not send the approval email.");
+    toast("Approval email sent to the listing owner.");
+  };
   adminEditQueue = async function () {
     if (!admin) return toast("Administrator access is required.");
     const pending = businesses.filter(b => b.publicationStatus === "pending");
-    const cards = pending.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><p>Asking ${rm(b.price)} · Revenue ${rm(b.revenue)} · Profit ${rm(b.profit)}</p><div style="display:flex;gap:8px;flex-wrap:wrap">${(b.listingFiles || []).map(file => `<button class="btn small" onclick="openSupabaseListingFile('${escapeHtml(file.storage_path)}')">Review ${file.file_kind === "photo" ? "photo" : "document"}</button>`).join("")}</div><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" onclick="approveBusinessListing('${b.id}')">Approve listing</button><button class="btn" onclick="rejectBusinessListing('${b.id}')">Decline</button></div></div>`).join("");
-    setModal("Business approvals", cards || "<p>No listing submissions are waiting for review.</p>");
+    const approved = businesses.filter(b => b.publicationStatus === "approved").slice(0, 10);
+    const pendingCards = pending.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><p>Asking ${rm(b.price)} · Revenue ${rm(b.revenue)} · Profit ${rm(b.profit)}</p><div style="display:flex;gap:8px;flex-wrap:wrap">${(b.listingFiles || []).map(file => `<button class="btn small" onclick="openSupabaseListingFile('${escapeHtml(file.storage_path)}')">Review ${file.file_kind === "photo" ? "photo" : "document"}</button>`).join("")}</div><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" onclick="approveBusinessListing('${b.id}')">Approve listing</button><button class="btn" onclick="rejectBusinessListing('${b.id}')">Decline</button></div></div>`).join("");
+    const approvedCards = approved.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.listingCode || b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><button class="btn small" style="margin-top:10px" onclick="sendApprovalEmailForListing('${escapeHtml(b.dbId)}')">Send approval email</button></div>`).join("");
+    const body = (pendingCards || "<p>No listing submissions are waiting for review.</p>") +
+      (approvedCards ? `<h3 style="margin-top:22px">Recently approved · resend email</h3>${approvedCards}` : "");
+    setModal("Business approvals", body);
   };
 
   window.openSupabaseListingFile = async function (path) {
