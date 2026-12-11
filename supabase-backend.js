@@ -13,7 +13,7 @@
   let admin = false;
   let contactedListingIds = new Map();
   let approvalNotifications = [];
-  window.adminReviewCounts = window.adminReviewCounts || { listings:0, edits:0, inquiries:0 };
+  window.adminReviewCounts = window.adminReviewCounts || { listings:0, edits:0 };
   const escapeHtml = value => String(value ?? "").replace(/[&<>\"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const showError = (error, fallback) => {
     console.error(fallback, error);
@@ -21,21 +21,20 @@
   };
   async function refreshAdminReviewCounts() {
     if (!admin) {
-      window.adminReviewCounts = { listings:0, edits:0, inquiries:0 };
+      window.adminReviewCounts = { listings:0, edits:0 };
       window.updateAdminReviewCountBadges?.();
       return;
     }
     const results = await Promise.all([
       db.from("business_listings").select("id", { count:"exact", head:true }).eq("publication_status", "pending"),
-      db.from("business_listing_edit_requests").select("id", { count:"exact", head:true }).eq("status", "pending"),
-      db.from("buyer_inquiries").select("id", { count:"exact", head:true })
+      db.from("business_listing_edit_requests").select("id", { count:"exact", head:true }).eq("status", "pending")
     ]);
     const failed = results.find(result => result.error);
     if (failed) {
       console.warn("Could not refresh admin review counts.", failed.error);
       return;
     }
-    window.adminReviewCounts = { listings:results[0].count || 0, edits:results[1].count || 0, inquiries:results[2].count || 0 };
+    window.adminReviewCounts = { listings:results[0].count || 0, edits:results[1].count || 0 };
     window.updateAdminReviewCountBadges?.();
   }
   window.updateAdminReviewCountBadges = function () {
@@ -292,7 +291,7 @@
   renderNav = function () {
     _renderNav();
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings ' + reviewCountBadge("listings") + '</button>');
-    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries ' + reviewCountBadge("inquiries") + '</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
     if (user) {
       const unreadCount = approvalNotifications.filter(item => !item.read_at).length;
       const badge = unreadCount ? ` <span style="background:#d94c63;color:#fff;border-radius:99px;padding:1px 7px;font-size:11px;margin-left:3px">${unreadCount}</span>` : "";
