@@ -13,6 +13,7 @@
   let admin = false;
   let contactedListingIds = new Map();
   let approvalNotifications = [];
+  let unreadNotificationCount = 0;
   window.adminReviewCounts = window.adminReviewCounts || { listings:0, edits:0 };
   const escapeHtml = value => String(value ?? "").replace(/[&<>\"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const showError = (error, fallback) => {
@@ -218,11 +219,15 @@
   }
 
   async function refreshApprovalNotifications(notifyNew = false) {
-    if (!user) { approvalNotifications = []; renderNav(); return; }
+    if (!user) { approvalNotifications = []; unreadNotificationCount = 0; renderNav(); return; }
     const previousIds = new Set(approvalNotifications.map(item => item.id));
-    const { data, error } = await db.from("user_notifications").select("id,title,message,created_at,read_at").order("created_at", { ascending:false }).limit(20);
-    if (error) { console.warn("Could not load notifications", error); return; }
-    approvalNotifications = data || [];
+    const [history, unread] = await Promise.all([
+      db.from("user_notifications").select("id,title,message,created_at,read_at").order("created_at", { ascending:false }).limit(20),
+      db.from("user_notifications").select("id", { count:"exact", head:true }).is("read_at", null)
+    ]);
+    if (history.error || unread.error) { console.warn("Could not load notification counts.", history.error || unread.error); return; }
+    approvalNotifications = history.data || [];
+    unreadNotificationCount = unread.count || 0;
     renderNav();
     if (notifyNew) approvalNotifications.filter(item => !item.read_at && !previousIds.has(item.id)).forEach(item => toast(item.title));
   }
@@ -235,6 +240,7 @@
       if (error) return showError(error, "Could not mark notifications as read.");
       const readAt = new Date().toISOString();
       approvalNotifications = approvalNotifications.map(item => ids.includes(item.id) ? {...item, read_at:readAt} : item);
+      unreadNotificationCount = Math.max(0, unreadNotificationCount - ids.length);
       renderNav();
     }
     const body = approvalNotifications.length
@@ -346,8 +352,10 @@
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings ' + reviewCountBadge("listings") + '</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
     if (user && !admin) {
-      const unreadCount = approvalNotifications.filter(item => !item.read_at).length;
-      const badge = unreadCount ? ` <span style="background:#d94c63;color:#fff;border-radius:99px;padding:1px 7px;font-size:11px;margin-left:3px">${unreadCount}</span>` : "";
+      const unreadCount = unreadNotificationCount;
+      const badgeColor = unreadCount ? "#d94c63" : "#e8edf2";
+      const badgeText = unreadCount ? "#fff" : "#536174";
+      const badge = ` <span aria-label="${unreadCount} unread notifications" style="background:${badgeColor};color:${badgeText};border-radius:99px;padding:1px 7px;font-size:11px;margin-left:3px">${unreadCount}</span>`;
       document.getElementById("navAuth").insertAdjacentHTML("afterbegin", `<button class="btn small" onclick="openApprovalNotifications()">Notifications${badge}</button>`);
     }
   };
