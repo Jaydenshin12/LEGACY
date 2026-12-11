@@ -606,25 +606,51 @@
     const basePath = `${user.id}/${listing.dbId}/edit-requests/${requestId}`;
     const uploadedPaths = [];
     const storage = db.storage.from("seller-submissions");
-    let licensePath = null;
-    if (hasLicense) {
-      licensePath = `${basePath}/license-${safeName(licenseFile.name)}`;
-      const { error: licenseError } = await storage.upload(licensePath, licenseFile, { contentType:licenseFile.type || undefined, upsert:false });
-      if (licenseError) return showError(licenseError, "Could not upload the replacement business registration.");
-      uploadedPaths.push(licensePath);
+    const submitButton = event.submitter || event.target.querySelector('button[type="submit"]');
+    const submitButtonText = submitButton?.textContent || "Submit changes for admin approval";
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.textContent = "Uploading and submitting…";
     }
-    const photoFilesForRequest = [];
-    for (let i = 0; i < photoFiles.length; i++) {
-      const photo = photoFiles[i];
-      const photoPath = `${basePath}/photo-${i + 1}-${safeName(photo.name)}`;
-      const { error } = await storage.upload(photoPath, photo, { contentType:photo.type || undefined, upsert:false });
-      if (error) {
-        await storage.remove(uploadedPaths);
-        return showError(error, "Could not upload the replacement photos.");
+    const restoreSubmitButton = () => {
+      if (submitButton) {
+        submitButton.disabled = false;
+        submitButton.textContent = submitButtonText;
       }
-      uploadedPaths.push(photoPath);
-      photoFilesForRequest.push({ storage_path:photoPath, original_name:photo.name });
+    };
+    const uploads = [];
+    if (hasLicense) uploads.push({
+      kind:"license",
+      path:`${basePath}/license-${safeName(licenseFile.name)}`,
+      file:licenseFile
+    });
+    photoFiles.forEach((photo, index) => uploads.push({
+      kind:"photo",
+      path:`${basePath}/photo-${index + 1}-${safeName(photo.name)}`,
+      file:photo
+    }));
+    const uploadResults = await Promise.all(uploads.map(async upload => {
+      try {
+        const { error } = await storage.upload(upload.path, upload.file, {
+          contentType:upload.file.type || undefined, upsert:false
+        });
+        return { ...upload, error };
+      } catch (error) {
+        return { ...upload, error };
+      }
+    }));
+    uploadedPaths.push(...uploadResults.filter(item => !item.error).map(item => item.path));
+    const failedUpload = uploadResults.find(item => item.error);
+    if (failedUpload) {
+      await storage.remove(uploadedPaths);
+      restoreSubmitButton();
+      return showError(failedUpload.error, failedUpload.kind === "license"
+        ? "Could not upload the replacement business registration."
+        : "Could not upload the new business photos.");
     }
+    const licensePath = uploadResults.find(item => item.kind === "license")?.path || null;
+    const photoFilesForRequest = uploadResults.filter(item => item.kind === "photo")
+      .map(item => ({ storage_path:item.path, original_name:item.file.name }));
     const { error: requestError } = await db.from("business_listing_edit_requests").insert({
       listing_id:listing.dbId,
       owner_id:user.id,
@@ -635,15 +661,21 @@
     });
     if (requestError) {
       await storage.remove(uploadedPaths);
+      restoreSubmitButton();
       if (requestError.code === "23505") return toast("This listing already has an edit awaiting admin approval.");
       return showError(requestError, "Could not submit changes for admin approval.");
     }
-    try {
-      await refreshListings();
-    } catch (error) {
-      console.warn("Edit request saved; refresh failed.", error);
-    }
+    listing.pendingEdit = {
+      changes,
+      licenseName:hasLicense ? licenseFile.name : "No replacement document",
+      submittedAt:new Date().toISOString()
+    };
+    listing.editStatus = "Pending";
+    listing.editNote = "";
+    if (window._editPhotoRemovals) delete window._editPhotoRemovals[listing.dbId];
     closeModal();
+    refreshAll();
+    renderNav();
     toast("Changes submitted for admin approval.");
   };
 
@@ -715,37 +747,50 @@
   };
   window.resendBusinessEditApprovalEmail = requestId => window.resendBusinessEditDecisionEmail(requestId, "approved");
 
+  function refreshEditQueueInBackground() {
+    adminEditQueue().catch(error => {
+      console.warn("Could not refresh the edit review list.", error);
+      toast("Decision saved. Refresh the review list to see the latest requests.");
+    });
+  }
+  function sendEditDecisionEmailInBackground(requestId, action, decisionText) {
+    db.functions.invoke("send-business-edit-approved-email", { body:{ requestId, action } })
+      .then(async ({ error }) => {
+        if (error) {
+          console.warn("Edit decision saved, but the owner email could not be sent.", error);
+          toast(`${decisionText}, but email failed: ${await functionErrorMessage(error, "please retry.")}`);
+        } else {
+          toast(`${decisionText} and the owner was emailed.`);
+        }
+      })
+      .catch(error => {
+        console.warn("Edit decision email request failed.", error);
+        toast(`${decisionText}, but the email request failed.`);
+      });
+  }
   window.approveBusinessEditRequest = async function (requestId) {
     if (!admin) return toast("Administrator access is required.");
+    toast("Saving approval…");
     const { error } = await db.rpc("review_business_listing_edit", {
       p_request_id:requestId, p_action:"approve", p_admin_note:""
     });
     if (error) return showError(error, "Could not approve this edit request.");
-    const { error: emailError } = await db.functions.invoke("send-business-edit-approved-email", { body:{ requestId } });
-    try { await refreshListings(); } catch (refreshError) { console.warn("Edit approved; listing refresh failed.", refreshError); }
-    await adminEditQueue();
-    if (emailError) {
-      console.warn("Edit approved, but the owner email could not be sent.", emailError);
-      return toast(`Edit approved and published, but email failed: ${await functionErrorMessage(emailError, "please retry.")}`);
-    }
-    toast("Edit request approved, listing updated, and owner emailed.");
+    toast("Edit approved. Updating the review list and sending the owner an email…");
+    refreshEditQueueInBackground();
+    sendEditDecisionEmailInBackground(requestId, "approved", "Edit approved");
   };
 
   window.rejectBusinessEditRequest = async function (requestId) {
     if (!admin) return toast("Administrator access is required.");
     if (!confirm("Decline this business edit request?")) return;
+    toast("Saving decline…");
     const { error } = await db.rpc("review_business_listing_edit", {
       p_request_id:requestId, p_action:"reject", p_admin_note:""
     });
     if (error) return showError(error, "Could not decline this edit request.");
-    const { error: emailError } = await db.functions.invoke("send-business-edit-approved-email", { body:{ requestId, action:"rejected" } });
-    try { await refreshListings(); } catch (refreshError) { console.warn("Edit declined; listing refresh failed.", refreshError); }
-    await adminEditQueue();
-    if (emailError) {
-      console.warn("Edit declined, but the owner email could not be sent.", emailError);
-      return toast(`Edit request declined, but email failed: ${await functionErrorMessage(emailError, "please retry.")}`);
-    }
-    toast("Edit request declined and the owner was emailed.");
+    toast("Edit declined. Updating the review list and sending the owner an email…");
+    refreshEditQueueInBackground();
+    sendEditDecisionEmailInBackground(requestId, "rejected", "Edit request declined");
   };
 
 
@@ -757,22 +802,37 @@
   approveBusinessListing = async function (id) {
     if (!admin) return toast("Administrator access is required.");
     const listing = businesses.find(b => String(b.id) === String(id)); if (!listing) return;
+    toast("Saving approval…");
     const { error } = await db.from("business_listings").update({ publication_status:"approved", updated_at:new Date().toISOString() }).eq("id", listing.dbId);
     if (error) return showError(error, "Could not approve listing.");
-    const { error: emailError } = await db.functions.invoke("send-listing-approved-email", { body:{ listingId:listing.dbId } });
-    await adminListingQueue();
-    if (emailError) {
-      console.warn("Listing approved, but the approval email could not be sent.", emailError);
-      return toast(`Listing approved, but email failed: ${await functionErrorMessage(emailError, "please try again.")}`);
-    }
-    toast("Listing approved and the owner was emailed.");
+    toast("Listing approved. Updating the review list and sending the owner an email…");
+    adminListingQueue().catch(error => {
+      console.warn("Could not refresh the listing review list.", error);
+      toast("Listing approved. Refresh the review list to see the latest items.");
+    });
+    db.functions.invoke("send-listing-approved-email", { body:{ listingId:listing.dbId } })
+      .then(async ({ error:emailError }) => {
+        if (emailError) {
+          console.warn("Listing approved, but the approval email could not be sent.", emailError);
+          toast(`Listing approved, but email failed: ${await functionErrorMessage(emailError, "please try again.")}`);
+        } else toast("Listing approved and the owner was emailed.");
+      })
+      .catch(error => {
+        console.warn("Listing approval email request failed.", error);
+        toast("Listing approved, but the email request failed.");
+      });
   };
   rejectBusinessListing = async function (id) {
     if (!admin) return toast("Administrator access is required.");
     const listing = businesses.find(b => String(b.id) === String(id)); if (!listing) return;
+    toast("Saving decline…");
     const { error } = await db.from("business_listings").update({ publication_status:"rejected", updated_at:new Date().toISOString() }).eq("id", listing.dbId);
     if (error) return showError(error, "Could not decline listing.");
-    await adminListingQueue(); toast("Listing declined.");
+    toast("Listing declined. Updating the review list…");
+    adminListingQueue().catch(error => {
+      console.warn("Could not refresh the listing review list.", error);
+      toast("Listing declined. Refresh the review list to see the latest items.");
+    });
   };
 
   saveProfile = async function (event) {
