@@ -13,10 +13,42 @@
   let admin = false;
   let contactedListingIds = new Map();
   let approvalNotifications = [];
+  window.adminReviewCounts = window.adminReviewCounts || { listings:0, edits:0, inquiries:0 };
   const escapeHtml = value => String(value ?? "").replace(/[&<>\"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const showError = (error, fallback) => {
     console.error(fallback, error);
     toast(error?.message || fallback);
+  };
+  async function refreshAdminReviewCounts() {
+    if (!admin) {
+      window.adminReviewCounts = { listings:0, edits:0, inquiries:0 };
+      window.updateAdminReviewCountBadges?.();
+      return;
+    }
+    const results = await Promise.all([
+      db.from("business_listings").select("id", { count:"exact", head:true }).eq("publication_status", "pending"),
+      db.from("business_listing_edit_requests").select("id", { count:"exact", head:true }).eq("status", "pending"),
+      db.from("buyer_inquiries").select("id", { count:"exact", head:true })
+    ]);
+    const failed = results.find(result => result.error);
+    if (failed) {
+      console.warn("Could not refresh admin review counts.", failed.error);
+      return;
+    }
+    window.adminReviewCounts = { listings:results[0].count || 0, edits:results[1].count || 0, inquiries:results[2].count || 0 };
+    window.updateAdminReviewCountBadges?.();
+  }
+  window.updateAdminReviewCountBadges = function () {
+    document.querySelectorAll("[data-review-count]").forEach(badge => {
+      const category = badge.getAttribute("data-review-count");
+      const count = window.adminReviewCounts?.[category] || 0;
+      badge.textContent = String(count);
+      badge.setAttribute("aria-label", category === "inquiries" ? count + " inquiries received" : count + " items waiting for review");
+    });
+  };
+  const reviewCountBadge = category => {
+    const count = window.adminReviewCounts?.[category] || 0;
+    return '<span data-review-count="' + category + '" aria-label="' + count + ' items waiting for review" style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;margin-left:5px;border-radius:999px;background:#e8f7f4;color:#0d7168;font-size:12px;font-weight:800;line-height:1">' + count + '</span>';
   };
   const safeName = name => String(name || "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100);
   const functionErrorMessage = async (error, fallback) => {
@@ -93,6 +125,7 @@
       db.rpc("is_marketplace_admin")
     ]);
     setSignedInUser(sessionUser, profile, isAdmin === true);
+    await refreshAdminReviewCounts();
   }
 
   async function loadDatabaseListings() {
@@ -258,8 +291,8 @@
   const _renderNav = renderNav;
   renderNav = function () {
     _renderNav();
-    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings</button>');
-    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings ' + reviewCountBadge("listings") + '</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries ' + reviewCountBadge("inquiries") + '</button>');
     if (user) {
       const unreadCount = approvalNotifications.filter(item => !item.read_at).length;
       const badge = unreadCount ? ` <span style="background:#d94c63;color:#fff;border-radius:99px;padding:1px 7px;font-size:11px;margin-left:3px">${unreadCount}</span>` : "";
@@ -475,6 +508,8 @@
       return showError(error, "Could not refresh listings waiting for review.");
     }
     const pending = businesses.filter(b => b.publicationStatus === "pending");
+    window.adminReviewCounts.listings = pending.length;
+    window.updateAdminReviewCountBadges?.();
     const approved = businesses.filter(b => b.publicationStatus === "approved").slice(0, 10);
     const pendingCards = pending.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><p>Asking ${rm(b.price)} · Revenue ${rm(b.revenue)} · Profit ${rm(b.profit)}</p><div style="display:flex;gap:8px;flex-wrap:wrap">${(b.listingFiles || []).map(file => `<button class="btn small" onclick="openSupabaseListingFile('${escapeHtml(file.storage_path)}')">Review ${file.file_kind === "photo" ? "photo" : "document"}</button>`).join("")}</div><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" onclick="approveBusinessListing('${b.id}')">Approve listing</button><button class="btn" onclick="rejectBusinessListing('${b.id}')">Decline</button></div></div>`).join("");
     const approvedCards = approved.map(b => `<div class="sumbox"><div><b>${escapeHtml(b.listingCode || b.name)}</b><span>${escapeHtml(b.industry)} · ${escapeHtml(b.area)}, ${escapeHtml(b.location)}</span></div><button class="btn small" style="margin-top:10px" onclick="sendApprovalEmailForListing('${escapeHtml(b.dbId)}')">Send approval email</button></div>`).join("");
@@ -558,6 +593,8 @@
       .eq("status", "pending")
       .order("created_at", { ascending:true });
     if (error) return showError(error, "Could not load business edit requests.");
+    window.adminReviewCounts.edits = (requests || []).length;
+    window.updateAdminReviewCountBadges?.();
     const cards = await Promise.all((requests || []).map(async request => {
       const listing = businesses.find(item => item.dbId === request.listing_id);
       const changes = request.proposed_changes || {};
@@ -681,7 +718,13 @@
     await loadIdentity(data.session?.user || null);
     await Promise.all([refreshListings(),refreshBuyerProfiles(),refreshBuyerListingInterests(),refreshApprovalNotifications()]);
   }).catch(error => showError(error, "Could not connect to the marketplace database."));
-  window.setInterval(() => refreshApprovalNotifications(true), 60000);
-  window.addEventListener("focus", () => refreshApprovalNotifications(true));
+  window.setInterval(() => {
+    refreshApprovalNotifications(true);
+    refreshAdminReviewCounts();
+  }, 60000);
+  window.addEventListener("focus", () => {
+    refreshApprovalNotifications(true);
+    refreshAdminReviewCounts();
+  });
 })();
 
