@@ -342,7 +342,7 @@
   const _renderNav = renderNav;
   renderNav = function () {
     _renderNav();
-    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review admin-dashboard-link" onclick="adminDashboard()">Admin overview</button>');
+    if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review admin-dashboard-link" style="order:0" onclick="adminDashboard()">Admin overview</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminListingQueue()">Review listings ' + reviewCountBadge("listings") + '</button>');
     if (admin) document.getElementById("navAuth").insertAdjacentHTML("beforeend", '<button class="btn small admin-review" onclick="adminInquiries()">Review inquiries</button>');
     if (user && !admin) {
