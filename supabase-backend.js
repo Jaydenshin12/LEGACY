@@ -169,7 +169,7 @@
       (data || []).forEach((item, i) => { if (item.signedUrl) photoUrls.set(photoFiles[i].storage_path, item.signedUrl); });
     }
     const mapped = rows.map((row, i) => {
-      const p = privateById.get(row.id), photos = (fileGroups.get(row.id) || []).filter(file => file.file_kind === "photo").map(file => ({ name:file.original_name, url:photoUrls.get(file.storage_path) })).filter(file => file.url);
+      const p = privateById.get(row.id), photos = (fileGroups.get(row.id) || []).filter(file => file.file_kind === "photo").map(file => ({ name:file.original_name, url:photoUrls.get(file.storage_path), storage_path:file.storage_path })).filter(file => file.url);
       return {
         id: -(i + 1), dbId: row.id, listingCode:row.listing_code, contactedAt:contactedListingIds.get(row.id) || null, name: p?.business_name || row.anonymous_title,
         anon: `${row.industry} business`, industry: row.industry, location: row.state, area: row.area,
@@ -288,29 +288,41 @@
   };
 
   const _editBusinessBaseWithCurrentFiles = editBusiness;
+  window._editPhotoRemovals = window._editPhotoRemovals || {};
   async function renderExistingBusinessFiles(listing, box) {
     const docs = (listing.listingFiles || []).filter(file => file.file_kind === "business_document");
     const photos = listing.businessPhotos || [];
-    const [docLinks] = await Promise.all([
-      Promise.all(docs.map(async file => {
-        const { data } = await db.storage.from("seller-submissions").createSignedUrl(file.storage_path, 300);
-        const label = file.document_kind === "biz_reg" ? "Business registration" : file.document_kind === "biz_fin" ? "Financial document" : "Business document";
-        const link = data?.signedUrl
-          ? `<a href="${escapeHtml(data.signedUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(file.original_name)}</a>`
-          : escapeHtml(file.original_name);
-        return `<li><b>${label}:</b> ${link}</li>`;
-      }))
-    ]);
+    const docLinks = await Promise.all(docs.map(async file => {
+      const { data } = await db.storage.from("seller-submissions").createSignedUrl(file.storage_path, 300);
+      const label = file.document_kind === "biz_reg" ? "Business registration" : file.document_kind === "biz_fin" ? "Financial document" : "Business document";
+      const link = data?.signedUrl
+        ? `<a href="${escapeHtml(data.signedUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(file.original_name)}</a>`
+        : escapeHtml(file.original_name);
+      return `<li><b>${label}:</b> ${link}</li>`;
+    }));
     if (!document.body.contains(box)) return;
     box.innerHTML = docs.length || photos.length
-      ? `<div style="font-size:13px"><b>Registered documents</b><ul style="margin:5px 0 10px;padding-left:20px">${docLinks.join("") || "<li>No registered documents</li>"}</ul>${photos.length ? `<b>Registered photos</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${photos.map(photo => `<a href="${escapeHtml(photo.url)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(photo.url)}" alt="${escapeHtml(photo.name)}" style="width:88px;height:66px;object-fit:cover;border-radius:6px"></a>`).join("")}</div>` : ""}</div>`
+      ? `<div style="font-size:13px"><b>Registered documents</b><ul style="margin:5px 0 10px;padding-left:20px">${docLinks.join("") || "<li>No registered documents</li>"}</ul>${photos.length ? `<b>Current photos — click × to remove</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${photos.map(photo => {
+          const removed = window._editPhotoRemovals?.[listing.dbId]?.has(photo.storage_path);
+          return `<div style="position:relative;width:88px;opacity:${removed ? ".45" : "1"}"><a href="${escapeHtml(photo.url)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(photo.url)}" alt="${escapeHtml(photo.name)}" style="width:88px;height:66px;object-fit:cover;border-radius:6px"></a><button type="button" data-remove-existing-edit-photo="${escapeHtml(photo.storage_path)}" title="${removed ? "Undo removal" : "Remove this photo"}" aria-label="${removed ? "Undo removal of " : "Remove "}${escapeHtml(photo.name)}" style="position:absolute;top:3px;right:3px;border:0;border-radius:50%;background:${removed ? "#255c83" : "#9f3029"};color:#fff;width:24px;height:24px;font-weight:800;cursor:pointer">${removed ? "↶" : "×"}</button>${removed ? `<small style="display:block;color:#9f3029;font-weight:700">Will be removed after approval</small>` : ""}</div>`;
+        }).join("")}</div>` : ""}</div>`
       : "No files are currently on record for this listing.";
+    box.querySelectorAll("[data-remove-existing-edit-photo]").forEach(button => {
+      button.addEventListener("click", () => {
+        const path = button.getAttribute("data-remove-existing-edit-photo");
+        const removalSet = window._editPhotoRemovals[listing.dbId] || (window._editPhotoRemovals[listing.dbId] = new Set());
+        if (removalSet.has(path)) removalSet.delete(path);
+        else removalSet.add(path);
+        renderExistingBusinessFiles(listing, box).catch(error => console.warn("Could not update photo selection.", error));
+      });
+    });
   }
   editBusiness = function (id) {
     const listing = businesses.find(item => String(item.id) === String(id));
     const result = _editBusinessBaseWithCurrentFiles(id);
     const box = document.getElementById("existingBusinessFiles");
     if (listing && box && listing.dbId && !listing.pendingEdit) {
+      window._editPhotoRemovals[listing.dbId] = new Set();
       box.textContent = "Loading your current files…";
       renderExistingBusinessFiles(listing, box).catch(error => {
         console.warn("Could not load the current business files.", error);
@@ -570,7 +582,11 @@
     }
     const photoInput = event.target.elements.photos;
     const photoFiles = selectedBusinessPhotos(photoInput);
-    if (photoFiles.length === 1 || photoFiles.length > 8) return toast("Upload 2–8 photos to replace the current business photos.");
+    const existingPhotoCount = (listing.listingFiles || []).filter(file => file.file_kind === "photo").length;
+    const removedPhotoPaths = [...(window._editPhotoRemovals?.[listing.dbId] || new Set())];
+    const remainingPhotoCount = existingPhotoCount - removedPhotoPaths.length + photoFiles.length;
+    if (photoFiles.length > 8 || remainingPhotoCount > 8) return toast("A listing can have no more than 8 photos.");
+    if ((removedPhotoPaths.length || photoFiles.length) && remainingPhotoCount < 2) return toast("Keep at least 2 business photos on your listing.");
     if (photoFiles.some(file => !/\.(jpe?g|png|webp)$/i.test(file.name) || file.size > 5 * 1024 * 1024)) return toast("Use JPG, PNG or WebP photos up to 5 MB each.");
     const revenue = Number(form.get("revenue")), profit = Number(form.get("profit")), price = Number(form.get("price"));
     if (!Number.isFinite(revenue) || revenue <= 0 || !Number.isFinite(profit) || !Number.isFinite(price) || price <= 0) return toast("Check the revenue, profit, and asking price.");
@@ -583,7 +599,8 @@
       revenue, profit, price,
       age:Number(form.get("age")) || 0,
       employees:employeeInput ? Number(employeeInput) : "N/A",
-      desc:String(form.get("desc") || "").trim()
+      desc:String(form.get("desc") || "").trim(),
+      remove_photo_paths:removedPhotoPaths
     };
     const requestId = crypto.randomUUID();
     const basePath = `${user.id}/${listing.dbId}/edit-requests/${requestId}`;
@@ -665,15 +682,17 @@
           : escapeHtml(file.original_name);
         return `<li><b>${label}:</b> ${link}</li>`;
       }));
-      const registeredPhotos = (listing?.businessPhotos || []).map(photo =>
-        `<img src="${escapeHtml(photo.url)}" alt="Current registered business photo" style="width:90px;height:65px;object-fit:cover;border-radius:6px">`
-      );
+      const removedPhotoPaths = new Set(Array.isArray(changes.remove_photo_paths) ? changes.remove_photo_paths : []);
+      const registeredPhotos = (listing?.businessPhotos || []).map(photo => {
+        const removed = removedPhotoPaths.has(photo.storage_path);
+        return `<div style="position:relative;opacity:${removed ? ".45" : "1"}"><img src="${escapeHtml(photo.url)}" alt="Current registered business photo" style="width:90px;height:65px;object-fit:cover;border-radius:6px">${removed ? '<small style="display:block;color:#9f3029;font-weight:700">Marked for removal</small>' : ""}</div>`;
+      });
       const photos = await Promise.all((request.photo_files || []).map(async photo => {
         const { data } = await db.storage.from("seller-submissions").createSignedUrl(photo.storage_path, 300);
         return data?.signedUrl ? `<img src="${escapeHtml(data.signedUrl)}" alt="Proposed business photo" style="width:90px;height:65px;object-fit:cover;border-radius:6px">` : "";
       }));
       const listingLabel = listing?.listingCode || request.listing_id;
-      return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${new Date(request.created_at).toLocaleString()}</span></div><p><b>Proposed changes</b><br>Name: ${escapeHtml(changes.name)} · ${escapeHtml(changes.industry)}<br>Location: ${escapeHtml(changes.area)}, ${escapeHtml(changes.location)}<br>Asking price: ${rm(changes.price)} · Revenue: ${rm(changes.revenue)} · Profit: ${rm(changes.profit)}<br>Years operating: ${escapeHtml(changes.age)} · Employees: ${escapeHtml(changes.employees)}<br>Current registered documents: ${registeredDocLinks.length ? `<ul style="margin:5px 0;padding-left:20px">${registeredDocLinks.join("")}</ul>` : "None on file."}<br>Proposed registration replacement: ${licenseHtml}<br>Description: ${escapeHtml(changes.desc)}</p>${registeredPhotos.length ? `<div style="margin-bottom:10px"><b>Current registered photos</b><div style="display:flex;gap:8px;margin-top:6px">${registeredPhotos.join("")}</div></div>` : ""}${photos.some(Boolean) ? `<div style="margin-bottom:10px"><b>Proposed replacement photos</b><div style="display:flex;gap:8px;margin-top:6px">${photos.join("")}</div></div>` : ""}<div style="display:flex;gap:8px"><button class="btn primary" onclick="approveBusinessEditRequest('${escapeHtml(request.id)}')">Approve</button><button class="btn" onclick="rejectBusinessEditRequest('${escapeHtml(request.id)}')">Decline</button></div></div>`;
+      return `<div class="sumbox"><div><b>${escapeHtml(listing?.name || listingLabel)}</b><span>${escapeHtml(listingLabel)} · ${new Date(request.created_at).toLocaleString()}</span></div><p><b>Proposed changes</b><br>Name: ${escapeHtml(changes.name)} · ${escapeHtml(changes.industry)}<br>Location: ${escapeHtml(changes.area)}, ${escapeHtml(changes.location)}<br>Asking price: ${rm(changes.price)} · Revenue: ${rm(changes.revenue)} · Profit: ${rm(changes.profit)}<br>Years operating: ${escapeHtml(changes.age)} · Employees: ${escapeHtml(changes.employees)}<br>Current registered documents: ${registeredDocLinks.length ? `<ul style="margin:5px 0;padding-left:20px">${registeredDocLinks.join("")}</ul>` : "None on file."}<br>Proposed registration replacement: ${licenseHtml}<br>Description: ${escapeHtml(changes.desc)}</p>${registeredPhotos.length ? `<div style="margin-bottom:10px"><b>Current registered photos</b><div style="display:flex;gap:8px;margin-top:6px">${registeredPhotos.join("")}</div></div>` : ""}${photos.some(Boolean) ? `<div style="margin-bottom:10px"><b>New photos to add</b><div style="display:flex;gap:8px;margin-top:6px">${photos.join("")}</div></div>` : ""}<div style="display:flex;gap:8px"><button class="btn primary" onclick="approveBusinessEditRequest('${escapeHtml(request.id)}')">Approve</button><button class="btn" onclick="rejectBusinessEditRequest('${escapeHtml(request.id)}')">Decline</button></div></div>`;
     }));
     const resendCards = (recentlyReviewed || []).map(request => {
       const listing = businesses.find(item => item.dbId === request.listing_id);
